@@ -1,7 +1,7 @@
 # crush-lz
 
-LZFSE, LZVN, LZBITMAP, LZ4 and LZMESH encoders and decoders for
-Apple-compatible compression streams. Written in C, with Rust bindings and a CLI. Higher
+LZFSE, LZVN, LZBITMAP, LZ4, LZMESH and LZRAVEN encoders and decoders for
+Apple-compatible compression streams. Written in C and Rust, with Rust bindings and a CLI. Higher
 compression levels target smaller output for APFS filesystem compression.
 
 To compress files on APFS with these encoders, see
@@ -13,6 +13,7 @@ To compress files on APFS with these encoders, see
 | [`lzbitmap`](crates/lzbitmap) | LZBITMAP encoder and decoder | MPL-2.0 AND MIT | [crates.io](https://crates.io/crates/lzbitmap) · [docs.rs](https://docs.rs/lzbitmap) |
 | [`crushlz4`](crates/crushlz4) | LZ4 encoder and decoder | MPL-2.0 AND BSD-2-Clause | [crates.io](https://crates.io/crates/crushlz4) · [docs.rs](https://docs.rs/crushlz4) |
 | [`lzmesh`](crates/lzmesh) | LZMESH encoder and decoder | MPL-2.0 | [crates.io](https://crates.io/crates/lzmesh) · [docs.rs](https://docs.rs/lzmesh) |
+| [`lzraven`](crates/lzraven) | LZRAVEN encoder and decoder | MPL-2.0 | [crates.io](https://crates.io/crates/lzraven) · [docs.rs](https://docs.rs/lzraven) |
 | [`crushlz`](crates/crushlz) | Combined Rust API and CLI | MPL-2.0 AND MIT AND BSD-2-Clause AND BSD-3-Clause | [crates.io](https://crates.io/crates/crushlz) · [docs.rs](https://docs.rs/crushlz) |
 
 ## Compatibility
@@ -62,7 +63,7 @@ Decompression, MB/s. Measured using the corpus compressed at crush-lz level 0.
 
 [Measurements](docs/bench-run.txt) · [Reproduction instructions](CONTRIBUTING.md#regenerating-the-readme-tables)
 
-LZMESH is written in safe Rust and is not a decmpfs algorithm. LZRAVEN is not currently supported (Apple's compressor is very high ratio, and faster compression can use LZMESH). 
+LZMESH and LZRAVEN are written in safe Rust and are not decmpfs algorithms. LZRAVEN is a whole-stream format rather than 64 KiB blocks, so its results are in the [lzraven README](crates/lzraven/README.md).
 
 ## CLI
 
@@ -74,9 +75,9 @@ crushlz decode output.lzfse recovered.bin
 
 LZFSE and LZVN encoding accepts up to 64 KiB per call or input file.
 LZBITMAP and LZ4 encode larger inputs as independent chunks; LZMESH takes
-inputs of any size.
+inputs of any size, and LZRAVEN up to 4 GiB.
 Output uses the codec's stream format without an additional container.
-Decoding detects LZFSE, LZBITMAP and LZ4 automatically; raw LZVN and LZMESH
+Decoding detects LZFSE, LZBITMAP, LZ4 and LZRAVEN automatically; raw LZVN and LZMESH
 require `--algo lzvn` or `--algo lzmesh`.
 
 | command | purpose |
@@ -103,7 +104,7 @@ use crushlz::{Algo, decode, decode_as, encode};
 
 let input = b"example input";
 
-// LZFSE, LZBITMAP and LZ4 streams carry a magic, so `decode` finds the format.
+// LZFSE, LZBITMAP, LZ4 and LZRAVEN streams carry a magic, so `decode` finds the format.
 let packed = encode(Algo::Lzbitmap, input, 0)?;
 assert_eq!(decode(&packed)?, input);
 
@@ -121,7 +122,7 @@ assert_eq!(lzbitmap::decompress(&packed)?, input);
 ```
 
 See the READMEs of [crushlzfse](crates/crushlzfse), [lzbitmap](crates/lzbitmap),
-[crushlz4](crates/crushlz4) and [lzmesh](crates/lzmesh).
+[crushlz4](crates/crushlz4), [lzmesh](crates/lzmesh) and [lzraven](crates/lzraven).
 
 ## Using the C libraries
 
@@ -132,7 +133,7 @@ cmake --install build --prefix /usr/local
 ```
 
 This installs `libcrushlzfse`, `liblzbitmap`, `libcrushlz4`, their headers and
-`pkg-config` files. LZMESH is available from Rust and the CLI only. For
+`pkg-config` files. LZMESH and LZRAVEN are available from Rust and the CLI only. For
 example, an LZBITMAP round trip:
 
 ```c

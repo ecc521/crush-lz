@@ -1,6 +1,6 @@
 # crushlz
 
-A combined Rust API and CLI for LZFSE, LZVN, LZBITMAP, LZ4 and LZMESH.
+A combined Rust API and CLI for LZFSE, LZVN, LZBITMAP, LZ4, LZMESH and LZRAVEN.
 
 ```bash
 cargo install crushlz
@@ -14,7 +14,7 @@ crushlz decode output.lzfse recovered.bin
 ```
 
 Output uses the codec's stream format without an additional container.
-Decoding detects LZFSE, LZBITMAP and LZ4 automatically.
+Decoding detects LZFSE, LZBITMAP, LZ4 and LZRAVEN automatically.
 Raw LZVN and LZMESH require an explicit algorithm:
 
 ```bash
@@ -24,7 +24,8 @@ crushlz decode payload.lzvn recovered.bin --algo lzvn
 
 LZFSE and LZVN encoding accepts up to 64 KiB per input file or API call at
 all levels. LZBITMAP and LZ4 split larger inputs into independent chunks;
-LZBITMAP's input limit is just under 4 GiB. LZMESH takes inputs of any size.
+LZBITMAP's input limit is just under 4 GiB. LZMESH takes inputs of any size,
+and LZRAVEN up to 4 GiB.
 
 | command | purpose |
 |---|---|
@@ -43,7 +44,7 @@ Encoding options:
 - `--max-memory MiB`: reject encoding if estimated scratch exceeds the budget.
   Input and output buffers are excluded from the estimate.
 
-LZFSE levels range from -5 to 11, LZBITMAP from -5 to 12, and LZVN, LZ4 and LZMESH from -5 to 10,
+LZFSE levels range from -5 to 11, LZBITMAP from -5 to 12, LZVN, LZ4 and LZMESH from -5 to 10, and LZRAVEN from -5 to 6,
 with default 0. This API and CLI reject
 out-of-range levels.
 
@@ -62,7 +63,7 @@ assert_eq!(decode_as(Algo::Lzvn, &packed)?, input);
 ```
 
 For codec-specific settings and buffer reuse, use the individual crates:
-[crushlzfse](../crushlzfse), [lzbitmap](../lzbitmap), [crushlz4](../crushlz4), [lzmesh](../lzmesh).
+[crushlzfse](../crushlzfse), [lzbitmap](../lzbitmap), [crushlz4](../crushlz4), [lzmesh](../lzmesh), [lzraven](../lzraven).
 
 ## Formats
 
@@ -73,6 +74,7 @@ For codec-specific settings and buffer reuse, use the individual crates:
 | `lzbitmap` | 13/14 | LZBITMAP framing |
 | `lz4` | 15/16 | Apple's `bv4` framing around LZ4 blocks |
 | `lzmesh` | none | LZMESH blocks, without a format header |
+| `lzraven` | none | LZRAVEN framing |
 
 ## Licensing
 

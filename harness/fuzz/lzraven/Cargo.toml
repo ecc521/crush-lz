@@ -1,0 +1,14 @@
+[package]
+name = "lzraven-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+lzraven = { path = "../../../crates/lzraven" }
+
+[profile.release]
+debug-assertions = true
+overflow-checks = true
+
+[workspace]

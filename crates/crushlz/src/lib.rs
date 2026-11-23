@@ -23,6 +23,7 @@ const LZBITMAP_MAGIC: &[u8] = b"ZBM\x09";
 const LZ4_MAGIC_COMPRESSED: &[u8] = b"bv41";
 const LZ4_MAGIC_STORED: &[u8] = b"bv4-";
 const LZ4_MAGIC_END: &[u8] = b"bv4$";
+const LZRAVEN_MAGIC: &[u8] = &[0x2B, 0x00, 0xCA, 0xEC];
 
 /// A compression format.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -38,6 +39,8 @@ pub enum Algo {
     Lz4,
     /// LZMESH, Apple algorithm enum 0xE05.
     Lzmesh,
+    /// LZRAVEN, Apple algorithm enum 0xD05.
+    Lzraven,
 }
 
 impl Algo {
@@ -49,6 +52,7 @@ impl Algo {
             Algo::Lzbitmap => (lzbitmap::Level::MIN.0, lzbitmap::Level::MAX.0),
             Algo::Lz4 => (crushlz4::Level::MIN.0, crushlz4::Level::MAX.0),
             Algo::Lzmesh => (lzmesh::Level::MIN.0, lzmesh::Level::MAX.0),
+            Algo::Lzraven => (lzraven::Level::MIN.0, lzraven::Level::MAX.0),
         }
     }
 
@@ -60,6 +64,7 @@ impl Algo {
             Algo::Lzbitmap => lzbitmap::Level::DEFAULT.0,
             Algo::Lz4 => crushlz4::Level::DEFAULT.0,
             Algo::Lzmesh => lzmesh::Level::DEFAULT.0,
+            Algo::Lzraven => lzraven::Level::DEFAULT.0,
         }
     }
 
@@ -77,6 +82,7 @@ impl fmt::Display for Algo {
             Algo::Lzbitmap => "lzbitmap",
             Algo::Lz4 => "lz4",
             Algo::Lzmesh => "lzmesh",
+            Algo::Lzraven => "lzraven",
         })
     }
 }
@@ -124,6 +130,8 @@ pub fn detect(src: &[u8]) -> Option<Algo> {
         Some(Algo::Lz4)
     } else if src.starts_with(LZFSE_MAGIC_PREFIX) {
         Some(Algo::Lzfse)
+    } else if src.starts_with(LZRAVEN_MAGIC) {
+        Some(Algo::Lzraven)
     } else {
         None
     }
@@ -164,6 +172,7 @@ pub fn encode_with_threads(algo: Algo, src: &[u8], level: i32, threads: usize) -
         }
         Algo::Lz4 => crushlz4::compress(src, crushlz4::Level(level)).map_err(|e| enc(&e)),
         Algo::Lzmesh => lzmesh::compress(src, lzmesh::Level(level)).map_err(|e| enc(&e)),
+        Algo::Lzraven => lzraven::compress(src, lzraven::Level(level)).map_err(|e| enc(&e)),
     }
 }
 
@@ -210,6 +219,15 @@ pub fn encode_memory_estimate(algo: Algo, level: i32, threads: usize) -> usize {
             };
             (1 << 20) + tables
         }
+        // Match finder tables at the 16 MiB window, the worst case; smaller
+        // inputs take less. The work copy of the input is not counted.
+        Algo::Lzraven => {
+            if level < 0 {
+                84 << 20
+            } else {
+                148 << 20
+            }
+        }
     }
 }
 
@@ -231,6 +249,7 @@ pub fn decode_as(algo: Algo, src: &[u8]) -> Result<Vec<u8>, Error> {
         Algo::Lzbitmap => lzbitmap::decompress(src).map_err(|e| dec(&e)),
         Algo::Lz4 => crushlz4::decompress(src).map_err(|e| dec(&e)),
         Algo::Lzmesh => lzmesh::decompress(src).map_err(|e| dec(&e)),
+        Algo::Lzraven => lzraven::decompress(src).map_err(|e| dec(&e)),
     }
 }
 
@@ -249,14 +268,14 @@ mod tests {
         // input internally and are unaffected.
         let small = sample(65_536);
         let large = sample(65_536 * 3 + 1);
-        for algo in [Algo::Lzfse, Algo::Lzvn, Algo::Lzbitmap, Algo::Lz4, Algo::Lzmesh] {
+        for algo in [Algo::Lzfse, Algo::Lzvn, Algo::Lzbitmap, Algo::Lz4, Algo::Lzmesh, Algo::Lzraven] {
             let (min, max) = algo.level_range();
             for level in [min, 0, max] {
                 let enc = encode(algo, &small, level).unwrap_or_else(|e| panic!("{algo} level {level}: {e}"));
                 assert_eq!(decode_as(algo, &enc).unwrap(), small, "{algo} level {level}");
             }
         }
-        for algo in [Algo::Lzbitmap, Algo::Lz4, Algo::Lzmesh] {
+        for algo in [Algo::Lzbitmap, Algo::Lz4, Algo::Lzmesh, Algo::Lzraven] {
             let (min, max) = algo.level_range();
             for level in [min, 0, max] {
                 let enc = encode(algo, &large, level)
@@ -277,13 +296,13 @@ mod tests {
 
     #[test]
     fn roundtrip_every_algo() {
-        for algo in [Algo::Lzfse, Algo::Lzvn, Algo::Lzbitmap, Algo::Lz4, Algo::Lzmesh] {
+        for algo in [Algo::Lzfse, Algo::Lzvn, Algo::Lzbitmap, Algo::Lz4, Algo::Lzmesh, Algo::Lzraven] {
             // Lzfse/Lzvn now reject anything over 65536 bytes at every
-            // level, so only Lzbitmap, Lz4 and Lzmesh, which chunk arbitrarily
+            // level, so only Lzbitmap, Lz4, Lzmesh and Lzraven, which chunk arbitrarily
             // large input internally, are exercised past that size here.
             let lens: &[usize] = match algo {
                 Algo::Lzfse | Algo::Lzvn => &[0, 1, 1000, 65536],
-                Algo::Lzbitmap | Algo::Lz4 | Algo::Lzmesh => &[0, 1, 1000, 65536, 65537, 300_000],
+                Algo::Lzbitmap | Algo::Lz4 | Algo::Lzmesh | Algo::Lzraven => &[0, 1, 1000, 65536, 65537, 300_000],
             };
             for &len in lens {
                 let data = sample(len);
@@ -297,7 +316,7 @@ mod tests {
 
     #[test]
     fn detect_recognizes_what_we_emit() {
-        for algo in [Algo::Lzfse, Algo::Lzbitmap, Algo::Lz4] {
+        for algo in [Algo::Lzfse, Algo::Lzbitmap, Algo::Lz4, Algo::Lzraven] {
             let enc = encode(algo, &sample(4096), algo.default_level()).unwrap();
             assert_eq!(detect(&enc), Some(algo));
         }

@@ -12,7 +12,7 @@ use crushlz::Algo;
 #[command(
     name = "crushlz",
     version,
-    about = "Compress and decompress LZFSE, LZVN, LZBITMAP and LZ4 streams",
+    about = "Compress and decompress LZFSE, LZVN, LZBITMAP, LZ4, LZMESH and LZRAVEN streams",
     long_about = "Emits raw codec streams with no container of its own, so output stays \
                   readable by Apple's libcompression and by the kernel's decmpfs path. \
                   Decoding identifies the format from the stream's own magic.\n\n\
@@ -92,6 +92,8 @@ enum AlgoArg {
     Lz4,
     /// Apple LZMESH format (0xE05).
     Lzmesh,
+    /// Apple LZRAVEN format (0xD05).
+    Lzraven,
 }
 
 impl From<AlgoArg> for Algo {
@@ -102,6 +104,7 @@ impl From<AlgoArg> for Algo {
             AlgoArg::Lzbitmap => Algo::Lzbitmap,
             AlgoArg::Lz4 => Algo::Lz4,
             AlgoArg::Lzmesh => Algo::Lzmesh,
+            AlgoArg::Lzraven => Algo::Lzraven,
         }
     }
 }
@@ -254,7 +257,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
         }
         Command::Limits => {
             println!("{:<10} {:<10} DEFAULT", "ALGO", "LEVELS");
-            for algo in [Algo::Lzfse, Algo::Lzvn, Algo::Lzbitmap, Algo::Lz4, Algo::Lzmesh] {
+            for algo in [Algo::Lzfse, Algo::Lzvn, Algo::Lzbitmap, Algo::Lz4, Algo::Lzmesh, Algo::Lzraven] {
                 let (min, max) = algo.level_range();
                 let levels = format!("{min}..{max}");
                 println!("{:<10} {:<10} {}", algo.to_string(), levels, algo.default_level());
@@ -298,7 +301,7 @@ mod tests {
     #[test]
     fn verify_accepts_good_output_for_every_algo() {
         let data = sample();
-        for algo in [Algo::Lzfse, Algo::Lzvn, Algo::Lzbitmap, Algo::Lz4] {
+        for algo in [Algo::Lzfse, Algo::Lzvn, Algo::Lzbitmap, Algo::Lz4, Algo::Lzraven] {
             let encoded = crushlz::encode(algo, &data, 6).expect("encode failed");
             let who = verify_encoded(algo, &encoded, &data)
                 .unwrap_or_else(|e| panic!("{algo} failed verification: {e}"));
@@ -311,7 +314,7 @@ mod tests {
     #[test]
     fn verify_rejects_damaged_output() {
         let data = sample();
-        for algo in [Algo::Lzfse, Algo::Lzvn, Algo::Lzbitmap, Algo::Lz4] {
+        for algo in [Algo::Lzfse, Algo::Lzvn, Algo::Lzbitmap, Algo::Lz4, Algo::Lzraven] {
             let encoded = crushlz::encode(algo, &data, 6).expect("encode failed");
             let damaged = &encoded[..encoded.len() * 3 / 4];
             assert!(
@@ -327,7 +330,7 @@ mod tests {
     #[test]
     fn verify_consults_apple_where_it_is_available() {
         let data = sample();
-        for algo in [Algo::Lzfse, Algo::Lzbitmap, Algo::Lz4] {
+        for algo in [Algo::Lzfse, Algo::Lzbitmap, Algo::Lz4, Algo::Lzraven] {
             let encoded = crushlz::encode(algo, &data, 6).expect("encode failed");
             let who = verify_encoded(algo, &encoded, &data).expect("verification failed");
             assert_eq!(who, "crush-lz + apple", "{algo} did not reach Apple's decoder");

@@ -24,6 +24,7 @@ crushlzfse = { path = "../crushlzfse", version = "0.1.0" }
 lzbitmap = { path = "../lzbitmap", version = "0.1.0" }
 crushlz4 = { path = "../crushlz4", version = "0.1.0" }
 lzmesh = { path = "../lzmesh", version = "0.1.0" }
+lzraven = { path = "../lzraven", version = "0.1.0" }
 clap = { version = "4", features = ["derive"] }
 
 [lints]

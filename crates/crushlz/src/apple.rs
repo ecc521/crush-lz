@@ -39,6 +39,8 @@ const COMPRESSION_LZVN: c_uint = 0x900;
 const COMPRESSION_LZ4: c_uint = 0x100;
 /// `COMPRESSION_LZMESH`, algorithm enum `0xE05`.
 const COMPRESSION_LZMESH: c_uint = 0xE05;
+/// `COMPRESSION_LZRAVEN`, algorithm enum `0xD05`.
+const COMPRESSION_LZRAVEN: c_uint = 0xD05;
 
 fn algorithm_for(algo: Algo) -> c_uint {
     match algo {
@@ -47,6 +49,7 @@ fn algorithm_for(algo: Algo) -> c_uint {
         Algo::Lzbitmap => COMPRESSION_LZBITMAP,
         Algo::Lz4 => COMPRESSION_LZ4,
         Algo::Lzmesh => COMPRESSION_LZMESH,
+        Algo::Lzraven => COMPRESSION_LZRAVEN,
     }
 }
 
@@ -119,7 +122,7 @@ pub fn lzvn_available() -> bool {
 /// Whether Apple's decoder can be used to check `algo` on this build.
 pub fn supports(algo: Algo) -> bool {
     match algo {
-        Algo::Lzfse | Algo::Lzbitmap | Algo::Lz4 | Algo::Lzmesh => true,
+        Algo::Lzfse | Algo::Lzbitmap | Algo::Lz4 | Algo::Lzmesh | Algo::Lzraven => true,
         Algo::Lzvn => lzvn_available(),
     }
 }
@@ -135,7 +138,7 @@ mod tests {
         // <=65536 bytes: every LZFSE/LZVN level now rejects anything larger
         // per call.
         let data: Vec<u8> = (0..65_536u32).map(|i| (i % 251) as u8).collect();
-        for algo in [Algo::Lzfse, Algo::Lzbitmap, Algo::Lzvn, Algo::Lz4, Algo::Lzmesh] {
+        for algo in [Algo::Lzfse, Algo::Lzbitmap, Algo::Lzvn, Algo::Lz4, Algo::Lzmesh, Algo::Lzraven] {
             if !supports(algo) {
                 continue;
             }
@@ -151,5 +154,6 @@ mod tests {
     fn public_constants_are_supported() {
         assert!(supports(Algo::Lzfse));
         assert!(supports(Algo::Lzbitmap));
+        assert!(supports(Algo::Lzraven));
     }
 }

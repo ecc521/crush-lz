@@ -80,6 +80,14 @@ coverage instrumentation for libFuzzer). The harness Makefile builds the same
 static library for the bench and level table, so `make -C harness` needs
 `cargo` on the path.
 
+LZRAVEN is safe Rust, so its target in `harness/fuzz/lzraven` looks for
+panics and wrong bytes rather than memory errors. It round-trips generated
+inputs (through Apple's decoder too, on macOS) and decodes damaged streams:
+
+```bash
+cargo run --release --manifest-path harness/fuzz/lzraven/Cargo.toml -- 200000 1
+```
+
 For coverage reports:
 
 ```bash
