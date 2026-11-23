@@ -11,7 +11,7 @@ output buffers require additional memory.
 | LZVN | 88 bytes, on the stack |
 | LZBITMAP | A small state struct, on the stack |
 | LZ4 | None |
-| LZMESH | About 512 KiB, allocated per call |
+| LZMESH | About 64 KiB, allocated per call or kept in a `Decoder` |
 
 Decoder working memory is independent of compression level and input length.
 
@@ -52,10 +52,11 @@ survivor traces and candidate-deduplication stamps to the row encoder's
 scratch. LZ4 uses upstream encoder state: approximately 16 KiB for fast mode
 and 256 KiB for HC mode, including alignment slack.
 
-LZMESH takes no scratch. Its encoder allocates working memory on each call,
-and that memory grows with input length: about 4 bytes per input byte at
-levels up to 5, and a match tree of up to 8 bytes per input byte (capped at
-a 16 MiB window) at levels 6 and up.
+LZMESH takes no scratch. Its encoder allocates its working memory, which an
+`Encoder` keeps between inputs: about 1 MiB of stream buffers at every level,
+plus 576 KiB of hash tables at levels -2 to 0. Levels 1 to 5 add about 4
+bytes per input byte, and levels 6 and up a match tree of up to 8 bytes per
+input byte (capped at a 16 MiB window).
 
 ## Querying and reusing scratch
 

@@ -74,6 +74,11 @@ still checked under both decoders for those short inputs.
 `crushlzfse_decode_diff_vs_apple`, `lzbitmap_decode_diff_vs_apple`,
 `lz4_decode_diff_vs_apple` and `lzmesh_decode_diff_vs_apple` compare decoder results against `libcompression`:
 acceptance may differ, but successful complete decodes must agree.
+The LZMESH targets link the Rust crate through `harness/lzmesh-capi`, which
+`build.sh` compiles with Cargo (debug assertions and overflow checks on, and
+coverage instrumentation for libFuzzer). The harness Makefile builds the same
+static library for the bench and level table, so `make -C harness` needs
+`cargo` on the path.
 
 For coverage reports:
 

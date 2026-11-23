@@ -1,0 +1,16 @@
+[package]
+name = "lzmesh-capi"
+version.workspace = true
+edition.workspace = true
+license = "MPL-2.0"
+description = "C entry points over the lzmesh crate, for the C test harness only"
+publish = false
+
+[lib]
+crate-type = ["staticlib"]
+
+[dependencies]
+lzmesh = { path = "../../crates/lzmesh" }
+
+[lints]
+workspace = true

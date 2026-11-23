@@ -2,12 +2,11 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Differential check with Apple's libcompression as the reference.
 //!
-//!   mesh_diff [--mutations N] [--slice BYTES] [--levels -2,0,6] [--rust-enc] files...
+//!   mesh_diff [--mutations N] [--slice BYTES] [--levels -2,0,6] [-v] files...
 //!
-//! Decoders: Apple vs Rust (the contract) and Apple vs C (informational), on
-//! Apple-encoded streams, our streams and random mutations of both.
-//! Encoders (--rust-enc): Apple must decode every Rust stream to the input;
-//! Rust vs C stream bytes are reported as a porting check.
+//! Our decoder against Apple's on Apple-encoded streams, our streams and
+//! random mutations of both, into a large output buffer and into one of
+//! exactly the input's size. Apple must decode every stream we encode.
 //! macOS only.
 
 #[cfg(target_os = "macos")]
@@ -70,6 +69,7 @@ struct Tally {
     agree_bad: usize,
     cap: usize,
     we_accept_apple_refuses: usize,
+    lane7_overrun: usize,
     apple_accepts_we_refuse: usize,
     bytes_differ: usize,
     panics: usize,
@@ -97,6 +97,12 @@ impl Tally {
             // "Too small" is a refusal too; Apple has no separate code for it.
             (None, Out::Bad) | (None, Out::Small) => self.agree_bad += 1,
             (Some(x), Out::Small) if x.len() == cap => self.cap += 1,
+            (None, Out::Ok(y)) if lane7_overrun(&cur_stream(), y) => {
+                self.lane7_overrun += 1;
+                if verbose {
+                    eprintln!("LANE7-OVERRUN {label}");
+                }
+            }
             (None, Out::Ok(_)) => {
                 self.we_accept_apple_refuses += 1;
                 if verbose {
@@ -116,8 +122,8 @@ impl Tally {
 
     fn line(&self, name: &str) -> String {
         format!(
-            "{name}: cases={} agree_ok={} agree_bad={} cap={} we_accept/apple_refuses={} apple_accepts/we_refuse={} bytes_differ={} panics={}",
-            self.cases, self.agree_ok, self.agree_bad, self.cap, self.we_accept_apple_refuses, self.apple_accepts_we_refuse, self.bytes_differ, self.panics
+            "{name}: cases={} agree_ok={} agree_bad={} cap={} we_accept/apple_refuses={} known_lane7_overrun={} apple_accepts/we_refuse={} bytes_differ={} panics={}",
+            self.cases, self.agree_ok, self.agree_bad, self.cap, self.we_accept_apple_refuses, self.lane7_overrun, self.apple_accepts_we_refuse, self.bytes_differ, self.panics
         )
     }
 
@@ -143,6 +149,52 @@ fn dump(kind: &str, label: &str, s: Vec<u8>) {
         std::fs::write(&file, s).unwrap();
         eprintln!("  dumped {file}");
     }
+}
+
+/// Known difference: lane 7 reads past its end into the lane-size trailer.
+/// We accept every such stream; Apple rejects some. Detected black-box: pad
+/// each block with filler between lane 7 and the trailer, which leaves every
+/// lane's start unchanged, and see whether our output changes.
+fn lane7_overrun(s: &[u8], out: &[u8]) -> bool {
+    const K: usize = 8;
+    let mut sp = 0;
+    while sp < s.len() {
+        match s[sp] {
+            0x00 if s.len() - sp >= 5 => sp += 5 + u32::from_le_bytes(s[sp + 1..sp + 5].try_into().unwrap()) as usize,
+            0x01 if s.len() - sp >= 9 => {
+                let us = u32::from_le_bytes(s[sp + 1..sp + 5].try_into().unwrap()) as usize;
+                let s1 = u16::from_le_bytes([s[sp + 5], s[sp + 6]]) as usize;
+                let s2 = u16::from_le_bytes([s[sp + 7], s[sp + 8]]) as usize;
+                let pl = sp + 9;
+                if s.len() < pl + s2 + 1 || s2 < 9 || s1 < 9 {
+                    return false;
+                }
+                let (r, e) = (s1 - 9, s2 - 9);
+                if r >= e {
+                    sp = pl + s2 + 1;
+                    continue;
+                }
+                let w = (s[pl + e - 1] >> 3) as usize;
+                let tlen = 4usize.max((7 * w + 5).div_ceil(8));
+                if r + tlen < e && s2 + K < us.min(0x10000) {
+                    let st = pl + e - tlen;
+                    for fill in [0x00, 0xFF] {
+                        let mut t = s[..st].to_vec();
+                        t.extend_from_slice(&[fill; K]);
+                        t.extend_from_slice(&s[st..]);
+                        t[sp + 7..sp + 9].copy_from_slice(&((s2 + K) as u16).to_le_bytes());
+                        let mut d = vec![0u8; out.len()];
+                        if !matches!(lzmesh::decompress_into(&mut d, &t), Ok(n) if d[..n] == *out) {
+                            return true;
+                        }
+                    }
+                }
+                sp = pl + s2 + 1;
+            }
+            _ => return false,
+        }
+    }
+    false
 }
 
 struct Rng(u64);
@@ -194,7 +246,6 @@ pub fn main() {
     let mut mutations = 100usize;
     let mut slice = usize::MAX;
     let mut levels: Vec<i32> = vec![-2, 0, 3, 5, 6, 8];
-    let mut rust_enc = false;
     let mut verbose = false;
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
@@ -202,15 +253,14 @@ pub fn main() {
             "--mutations" => mutations = args.next().unwrap().parse().unwrap(),
             "--slice" => slice = args.next().unwrap().parse().unwrap(),
             "--levels" => levels = args.next().unwrap().split(',').map(|x| x.parse().unwrap()).collect(),
-            "--rust-enc" => rust_enc = true,
             "-v" => verbose = true,
             _ => files.push(a),
         }
     }
 
     let mut rng = Rng(0x2545F4914F6CDD1D);
-    let (mut rust, mut c) = (Tally::default(), Tally::default());
-    let (mut enc_streams, mut enc_apple_fail, mut enc_identical, mut c_enc_fail) = (0usize, 0usize, 0usize, 0usize);
+    let (mut big, mut exact) = (Tally::default(), Tally::default());
+    let (mut enc_streams, mut enc_fail) = (0usize, 0usize);
 
     for path in &files {
         eprintln!("FILE {path}");
@@ -220,58 +270,39 @@ pub fn main() {
         let mut streams: Vec<(String, Vec<u8>)> = vec![(format!("{path}@apple"), apple_encode(&raw))];
         for &l in &levels {
             let p = Params::for_level(Level(l));
-            eprintln!("  level {l}");
-            let cs = lzmesh::compress_with(&raw, &p).ok();
-            if cs.is_none() {
-                c_enc_fail += 1;
-                eprintln!("C-ENC-FAIL {path}@{l}");
-            }
-            if rust_enc {
-                let rs = match lzmesh::native::compress_with(&raw, &p) {
-                    Ok(rs) => rs,
-                    Err(e) => {
-                        enc_apple_fail += 1;
-                        eprintln!("RUST-ENC-FAIL {path}@{l}: {e}");
-                        continue;
-                    }
-                };
-                enc_streams += 1;
-                if Some(&rs) == cs.as_ref() {
-                    enc_identical += 1;
-                } else if verbose {
-                    eprintln!("ENC-DIFF {path}@{l}: rust {} bytes, c {} bytes", rs.len(), cs.as_ref().map_or(0, |c| c.len()));
+            let s = match lzmesh::compress_with(&raw, &p) {
+                Ok(s) => s,
+                Err(e) => {
+                    enc_fail += 1;
+                    eprintln!("ENC-FAIL {path}@{l}: {e}");
+                    continue;
                 }
-                if apple_decode(&rs, cap).as_deref() != Some(&raw[..]) && !raw.is_empty() {
-                    enc_apple_fail += 1;
-                    eprintln!("ENC-APPLE-FAIL {path}@{l}");
-                }
-                streams.push((format!("{path}@rust{l}"), rs));
+            };
+            enc_streams += 1;
+            if apple_decode(&s, cap).as_deref() != Some(&raw[..]) && !raw.is_empty() {
+                enc_fail += 1;
+                eprintln!("ENC-APPLE-FAIL {path}@{l}");
             }
-            if let Some(cs) = cs {
-                streams.push((format!("{path}@c{l}"), cs));
-            }
+            streams.push((format!("{path}@{l}"), s));
         }
         for (label, s) in &streams {
             set_stream(s);
-            let a = apple_decode(s, cap);
-            rust.add(&a, &ours(lzmesh::native::decompress_into, s, cap), cap, label, true);
-            c.add(&a, &ours(lzmesh::decompress_into, s, cap), cap, label, false);
+            big.add(&apple_decode(s, cap), &ours(lzmesh::decompress_into, s, cap), cap, label, true);
+            // Exactly the decoded size: no slack past the output for fast paths.
+            exact.add(&apple_decode(s, raw.len()), &ours(lzmesh::decompress_into, s, raw.len()), raw.len(), label, true);
             for m in 0..mutations {
                 let t = mutate(&mut rng, s);
                 set_stream(&t);
-                let a = apple_decode(&t, cap);
                 let lab = format!("{label}/mut{m}");
-                rust.add(&a, &ours(lzmesh::native::decompress_into, &t, cap), cap, &lab, verbose);
-                c.add(&a, &ours(lzmesh::decompress_into, &t, cap), cap, &lab, false);
+                big.add(&apple_decode(&t, cap), &ours(lzmesh::decompress_into, &t, cap), cap, &lab, verbose);
+                exact.add(&apple_decode(&t, raw.len()), &ours(lzmesh::decompress_into, &t, raw.len()), raw.len(), &lab, verbose);
             }
         }
     }
-    println!("{}", rust.line("rust-vs-apple"));
-    println!("{}", c.line("c-vs-apple   "));
-    if rust_enc {
-        println!("encoder: rust streams={enc_streams} rust_fail_or_apple_rejects={enc_apple_fail} identical_to_c={enc_identical} c_encoder_failures={c_enc_fail}");
-    }
-    std::process::exit(if rust.hard_failures() == 0 && enc_apple_fail == 0 { 0 } else { 1 });
+    println!("{}", big.line("decode, large output "));
+    println!("{}", exact.line("decode, exact output "));
+    println!("encoder: streams={enc_streams} failed_or_apple_rejects={enc_fail}");
+    std::process::exit(if big.hard_failures() + exact.hard_failures() == 0 && enc_fail == 0 { 0 } else { 1 });
 }
 }
 

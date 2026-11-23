@@ -1,14 +1,22 @@
 # lzmesh
 
-Apple LZMESH (`COMPRESSION_LZMESH`, `0xE05`) encoder and decoder for `crush-lz`.
-Streams decode with macOS `libcompression`, and the decoder reads Apple's own
-streams. The format notes are in
-[`docs/lzmesh-format-notes.md`](../../docs/lzmesh-format-notes.md).
+Apple LZMESH (`COMPRESSION_LZMESH`, `0xE05`) encoder and decoder for `crush-lz`,
+in safe Rust (`#![forbid(unsafe_code)]`). Streams decode with macOS
+`libcompression`, and the decoder reads Apple's own streams. The format notes
+are in [`docs/lzmesh-format-notes.md`](../../docs/lzmesh-format-notes.md).
+
+```rust
+let packed = lzmesh::compress(b"hello hello hello hello", lzmesh::Level::DEFAULT).unwrap();
+assert_eq!(lzmesh::decompress(&packed).unwrap(), b"hello hello hello hello");
+```
+
+For many small inputs, such as 64 KiB blocks, keep an `Encoder` and a
+`Decoder`: they hold their tables and buffers between calls instead of
+allocating them each time.
 
 ## Levels
 
-Levels range from -5 to 10; the default is 0. Out-of-range levels are clamped,
-and levels -5 to -1 are the same as 0.
+Levels range from -2 to 10; the default is 0. Out-of-range levels are clamped.
 
 [500 MiB corpus](../../README.md#reproducing-the-corpus) in 64 KiB blocks, one
 Apple M5 Max Super core. `saved%` is the percentage reduction in size. Decode
@@ -18,36 +26,54 @@ columns measure each row's output with this crate's decoder (`ours`) and
 <!-- TABLE:results:lzmesh -->
 | level | saved% | enc MB/s | dec MB/s (ours) | dec MB/s (apple) |
 |---|---|---|---|---|
-| **-5 to 0 (def)** | **73.02%** | **188** | **1393** | **3135** |
-| *Apple* | *72.68%* | *383* | *1227* | *2745* |
-| 1 | 73.24% | 171 | 1369 | 3175 |
-| 2 | 73.39% | 159 | 1443 | 3205 |
-| 3 | 73.50% | 139 | 1461 | 3219 |
-| 4 | 73.61% | 103 | 1463 | 3247 |
-| 5 | 73.67% | 79.22 | 1467 | 3241 |
-| 6 | 74.11% | 19.67 | 1493 | 3243 |
-| 7 | 74.22% | 17.27 | 1491 | 3291 |
-| 8 | 74.39% | 11.7 | 1520 | 3289 |
-| 9 | 74.44% | 8.814 | 1512 | 3259 |
-| 10 | 74.45% | 8.2 | 1525 | 3308 |
+| -2 | 69.19% | 274 | 2476 | 3095 |
+| -1 | 72.45% | 218 | 2327 | 2948 |
+| **0 (def)** | **72.87%** | **200** | **2467** | **3117** |
+| *Apple* | *72.68%* | *373* | *2131* | *2697* |
+| 1 | 73.24% | 159 | 2436 | 3098 |
+| 2 | 73.39% | 146 | 2471 | 3149 |
+| 3 | 73.50% | 125 | 2484 | 3165 |
+| 4 | 73.61% | 94.44 | 2518 | 3193 |
+| 5 | 73.67% | 77.87 | 2517 | 3208 |
+| 6 | 74.11% | 17.82 | 2530 | 3198 |
+| 7 | 74.22% | 15.26 | 2529 | 3196 |
+| 8 | 74.39% | 10.35 | 2539 | 3237 |
+| 9 | 74.44% | 7.891 | 2535 | 3232 |
+| 10 | 74.45% | 7.177 | 2541 | 3239 |
 <!-- /TABLE:results:lzmesh -->
 
 ## Strategies and settings
 
-Each level runs one of two strategies. A strategy's table lists only the
+Each level runs one of three strategies. A strategy's table lists only the
 settings that change between its levels.
 
-### Lazy (levels -5 to 5)
+### Fast (levels -2 to 0)
+
+- Probes three hash tables (5, 8 and 3 bytes, the last for distances under
+  4 KiB) and the four repeat distances at each position, and picks by
+  estimated bit savings.
+- Indexes `max_depth` positions inside each match, counted from each end.
+- After a run of 2^`lookahead` literals, the search step grows by a byte.
+- A match shorter than `search_depth` bytes is checked against one found at
+  the next position (0 means greedy).
+
+<!-- TABLE:settings:lzmesh:Fast -->
+| level | hash_bits | max_depth | lookahead | search_depth |
+|---|---|---|---|---|
+| -2 | 14 | 2 | 3 | 0 |
+| -1 | 16 | 8 | 6 | 0 |
+| **0 (def)** | 16 | 8 | 6 | 12 |
+<!-- /TABLE:settings:lzmesh:Fast -->
+
+### Lazy (levels 1 to 5)
 
 - Lazy parse over a `hash_bits` table, following up to `max_depth`
   candidates per position.
 - Searches a hash chain up to depth 8 and hash rows above it.
-- Fixed: `min_match` 3.
 
 <!-- TABLE:settings:lzmesh:Lazy -->
 | level | hash_bits | max_depth |
 |---|---|---|
-| **-5 to 0 (def)** | 16 | 1 |
 | 1 | 17 | 2 |
 | 2 | 17 | 4 |
 | 3 | 17 | 8 |
@@ -63,7 +89,6 @@ settings that change between its levels.
   its matches, each later one from the chunk before.
 - An input of one chunk runs `iterations` passes, each priced from the
   previous pass, and keeps the cheapest. Larger inputs take one pass per chunk.
-- Fixed: `min_match` 3.
 
 <!-- TABLE:settings:lzmesh:Optimal -->
 | level | hash_bits | search_depth | lookahead | iterations |

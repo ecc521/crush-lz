@@ -3,8 +3,8 @@
 //! Block assembly: streams from parsed sequences, entropy plans, the block
 //! writer and the packer that splits sequences into blocks.
 
-use super::huff::{MAX_CODE, huff_codes, huff_lengths};
-use super::Seq;
+use crate::huff::{MAX_CODE, huff_codes, huff_lengths};
+use crate::encode::Seq;
 
 const LANES: usize = 8;
 pub(crate) const MAX_STREAM: usize = 65535;
@@ -84,6 +84,44 @@ impl Bw {
 
     fn bytes(&self) -> &[u8] {
         &self.buf[..self.p]
+    }
+}
+
+/// Writes symbol j of `d` to lane j % 8 with the codes in `ce` (code | len
+/// << 16), keeping the lanes' state in registers.
+fn put_symbols(lanes: &mut [Bw], d: &[u8], ce: &[u32; 256]) {
+    let [l0, l1, l2, l3, l4, l5, l6, l7] = lanes else { unreachable!() };
+    let ls = [l0, l1, l2, l3, l4, l5, l6, l7];
+    let mut acc = [0u64; LANES];
+    let mut n = [0u32; LANES];
+    let mut p = [0usize; LANES];
+    for l in 0..LANES {
+        (acc[l], n[l], p[l]) = (ls[l].acc, ls[l].n, ls[l].p);
+    }
+    let (ch, rem) = d.as_chunks::<LANES>();
+    for c in ch {
+        for l in 0..LANES {
+            let e = ce[c[l] as usize];
+            let a = acc[l] | ((e & 0xFFFF) as u64) << n[l];
+            let k = n[l] + (e >> 16);
+            match ls[l].buf.get_mut(p[l]..p[l] + 8) {
+                Some(w) => w.copy_from_slice(&a.to_le_bytes()),
+                None => {
+                    ls[l].over = true;
+                    continue;
+                }
+            }
+            p[l] += (k >> 3) as usize;
+            acc[l] = a >> (k & !7);
+            n[l] = k & 7;
+        }
+    }
+    for l in 0..LANES {
+        (ls[l].acc, ls[l].n, ls[l].p) = (acc[l], n[l], p[l]);
+    }
+    for (l, &s) in rem.iter().enumerate() {
+        let e = ce[s as usize];
+        ls[l].put((e & 0xFFFF) as u64, e >> 16);
     }
 }
 
@@ -275,7 +313,12 @@ fn build_streams(src: &[u8], q: &[Seq], stream_start: bool, reps: [u32; 4], b: &
         if cost > SCRATCH_MAX || nl + lits > MAX_STREAM {
             break;
         }
-        b.lits[nl..nl + lits].copy_from_slice(&src[p..p + lits]);
+        if lits <= 16 && p + 16 <= src.len() {
+            // lits has 32 bytes of slack.
+            b.lits[nl..nl + 16].copy_from_slice(&src[p..p + 16]);
+        } else {
+            b.lits[nl..nl + lits].copy_from_slice(&src[p..p + lits]);
+        }
         nl += lits;
         p += lits;
         let lc = enc.min(3);
@@ -398,17 +441,7 @@ fn write_block(out: &mut [u8], k: &Block, b: &mut EncBufs) -> Result<usize, Why>
                 2 => &ex[..ne],
                 _ => &dists[..nd],
             };
-            let (ch, rem) = d.as_chunks::<LANES>();
-            for c in ch {
-                for (l, &s) in c.iter().enumerate() {
-                    let e = ce[s as usize];
-                    lanes[l].put((e & 0xFFFF) as u64, e >> 16);
-                }
-            }
-            for (l, &s) in rem.iter().enumerate() {
-                let e = ce[s as usize];
-                lanes[l].put((e & 0xFFFF) as u64, e >> 16);
-            }
+            put_symbols(lanes, d, &ce);
         }
         if k.far {
             for j in 0..nd {

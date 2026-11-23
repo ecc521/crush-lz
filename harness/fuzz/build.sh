@@ -32,7 +32,7 @@ HARNESS_DIR=$(cd .. && pwd)
 CRUSHLZFSE_CSRC="$HARNESS_DIR/../crates/crushlzfse/csrc"
 LZBITMAP_CSRC="$HARNESS_DIR/../crates/lzbitmap/csrc"
 LZ4_CSRC="$HARNESS_DIR/../crates/crushlz4/csrc"
-LZMESH_CSRC="$HARNESS_DIR/../crates/lzmesh/csrc"
+LZMESH_INC="$HARNESS_DIR/lzmesh-capi/include"
 
 CC=${CC:-clang}
 OUT="$FUZZ_DIR/build"
@@ -54,7 +54,7 @@ for arg in "$@"; do
 done
 [ -n "$TARGETS" ] || TARGETS="codec_buffers crushlzfse_encode crushlzvn_encode crushlzfse_decode crushlzfse_decode_diff_vs_apple lzbitmap_encode lzbitmap_decode lzbitmap_decode_diff_vs_apple lz4_encode lz4_decode lz4_decode_diff_vs_apple lzmesh_encode lzmesh_decode lzmesh_decode_diff_vs_apple"
 
-COMMON="-g -O1 -std=gnu99 -fno-strict-aliasing -fno-omit-frame-pointer -I$CRUSHLZFSE_CSRC -I$LZBITMAP_CSRC -I$LZ4_CSRC -I$LZMESH_CSRC"
+COMMON="-g -O1 -std=gnu99 -fno-strict-aliasing -fno-omit-frame-pointer -I$CRUSHLZFSE_CSRC -I$LZBITMAP_CSRC -I$LZ4_CSRC -I$LZMESH_INC"
 # Match the shipping x86-64-v3 paths, including AVX2 and BMI2. Set
 # ISA_CFLAGS= for a portable build, as in harness/flags.mk.
 if $CC -dM -E - < /dev/null | grep -q '__x86_64__'; then
@@ -80,6 +80,26 @@ fi
 # Apple's libcompression is the encoder harnesses' second oracle on macOS.
 EXTRA_LIBS="-lm"
 if [ "$(uname -s)" = "Darwin" ]; then EXTRA_LIBS="-lcompression -lm"; fi
+
+# LZMESH is Rust: build its C entry points as a static library, with debug
+# assertions and overflow checks, plus SanitizerCoverage for libFuzzer so the
+# fuzzer sees coverage inside the codec. Not instrumented for MSan.
+build_lzmesh_capi() {
+  [ "$MSAN" = "0" ] || { echo "lzmesh targets are Rust and do not support msan" >&2; exit 1; }
+  rf="-C debug-assertions -C overflow-checks"
+  dir="$OUT/cargo"
+  if [ "$LIBFUZZER" = "1" ]; then
+    rf="$rf -C passes=sancov-module -C llvm-args=-sanitizer-coverage-level=4"
+    rf="$rf -C llvm-args=-sanitizer-coverage-inline-8bit-counters -C llvm-args=-sanitizer-coverage-pc-table"
+    rf="$rf -C llvm-args=-sanitizer-coverage-trace-compares"
+    dir="$OUT/cargo-libfuzzer"
+  fi
+  RUSTFLAGS="$rf" CARGO_TARGET_DIR="$dir" ${CARGO:-cargo} build --release -p lzmesh-capi \
+    --manifest-path "$HARNESS_DIR/../Cargo.toml"
+  RUST_LIBS="$dir/release/liblzmesh_capi.a"
+  if [ "$(uname -s)" != "Darwin" ]; then RUST_LIBS="$RUST_LIBS -lpthread -ldl"; fi
+}
+RUST_LIBS=""
 
 build_target() {
   target=$1
@@ -122,7 +142,7 @@ build_target() {
   done
 
   $CC $COMMON $harness_flags $harness_def -c "$FUZZ_DIR/${target}.c" -o "$OUT/${target}${suffix}__harness.o"
-  $CC $COMMON $link $objs "$OUT/${target}${suffix}__harness.o" $EXTRA_LIBS -o "$bin"
+  $CC $COMMON $link $objs "$OUT/${target}${suffix}__harness.o" $RUST_LIBS $EXTRA_LIBS -o "$bin"
   if [ "$MTE" = "1" ]; then
     codesign -s - -f --entitlements "$FUZZ_DIR/mte-entitlements.plist" "$bin"
   fi
@@ -158,7 +178,9 @@ for t in $TARGETS; do
       build_target "$t" "$LZ4_CSRC/crushlz4.c" "$LZ4_CSRC/vendor/lz4/lz4.c" "$LZ4_CSRC/vendor/lz4/lz4hc.c"
       ;;
     lzmesh_encode|lzmesh_decode|lzmesh_decode_diff_vs_apple)
-      build_target "$t" "$LZMESH_CSRC/crushlzmesh.c"
+      build_lzmesh_capi
+      build_target "$t"
+      RUST_LIBS=""
       ;;
     *)
       echo "unknown target: $t" >&2

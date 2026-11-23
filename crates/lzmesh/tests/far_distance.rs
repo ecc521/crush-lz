@@ -4,23 +4,21 @@
 //! New distances of 2^32 or more keep their low 32 bits, as Apple's decoder
 //! does. Expected results were measured against Apple's decoder.
 
-use lzmesh::{decompress_into, native};
+use lzmesh::decompress_into;
 
 fn data(name: &str) -> Vec<u8> {
     let path = format!("{}/tests/data/{name}", env!("CARGO_MANIFEST_DIR"));
     std::fs::read(&path).unwrap_or_else(|e| panic!("{path}: {e}"))
 }
 
-/// Decodes with the C and native decoders twice, over zeroed and 0xAB-filled
-/// output, and requires all four results to agree.
+/// Decodes over zeroed and 0xAB-filled output and requires both results to
+/// agree.
 fn decode(name: &str) -> Option<Vec<u8>> {
     let src = data(name);
     let mut results = Vec::new();
     for fill in [0x00u8, 0xAB] {
-        let mut c = vec![fill; 1 << 20];
-        let mut n = vec![fill; 1 << 20];
-        results.push(decompress_into(&mut c, &src).ok().map(|len| c[..len].to_vec()));
-        results.push(native::decompress_into(&mut n, &src).ok().map(|len| n[..len].to_vec()));
+        let mut d = vec![fill; 1 << 20];
+        results.push(decompress_into(&mut d, &src).ok().map(|len| d[..len].to_vec()));
     }
     assert!(results.windows(2).all(|w| w[0] == w[1]), "{name}: decoders disagree");
     results.pop().unwrap()

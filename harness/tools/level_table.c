@@ -131,18 +131,20 @@ static void lz4_level(int l) {
     }
 }
 
-/* No _scratch row: the LZMESH encoder allocates its working buffers itself,
- * so the scratch size would understate its memory. */
+/* No _scratch row: the LZMESH encoder allocates its working buffers itself. */
 static void lzmesh_level(int l) {
     crushlzmesh_params p;
     crushlzmesh_params_for_level(l, &p);
-    if (p.strategy == CRUSHLZMESH_STRAT_LAZY) {
+    if (p.strategy == CRUSHLZMESH_STRAT_FAST) {
+        row("lzmesh", l, "Fast", "hash_bits", p.hash_bits);
+        row("lzmesh", l, "Fast", "max_depth", p.max_depth);
+        row("lzmesh", l, "Fast", "lookahead", p.lookahead);
+        row("lzmesh", l, "Fast", "search_depth", p.search_depth);
+    } else if (p.strategy == CRUSHLZMESH_STRAT_LAZY) {
         row("lzmesh", l, "Lazy", "hash_bits", p.hash_bits);
-        row("lzmesh", l, "Lazy", "min_match", p.min_match);
         row("lzmesh", l, "Lazy", "max_depth", p.max_depth);
     } else {
         row("lzmesh", l, "Optimal", "hash_bits", p.hash_bits);
-        row("lzmesh", l, "Optimal", "min_match", p.min_match);
         row("lzmesh", l, "Optimal", "search_depth", p.search_depth);
         row("lzmesh", l, "Optimal", "lookahead", p.lookahead);
         row("lzmesh", l, "Optimal", "iterations", p.iterations);

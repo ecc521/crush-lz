@@ -2,11 +2,12 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Single-thread LZMESH throughput, one engine per process.
 //!
-//!   mesh_bench enc <c|rust|apple> <level> <reps> files...
-//!   mesh_bench dec <c|rust|apple> <c|apple> <level> <reps> files...
+//!   mesh_bench [--block N] enc <ours|apple> <level> <reps> files...
+//!   mesh_bench [--block N] dec <ours|apple> <ours|apple> <level> <reps> files...
 //!
-//! `dec` decodes streams made by the C encoder at <level> (identical to the
-//! Rust encoder's) or by Apple's. Reports the best and median rep in MB/s of
+//! `--block N` cuts each file into N-byte pieces coded independently (the
+//! harness bench uses 65536). `dec` takes the decoder, then the encoder of the
+//! streams it decodes. Reports the best and median rep in MB/s of
 //! uncompressed data. macOS only (Apple engine).
 
 #[cfg(target_os = "macos")]
@@ -46,32 +47,44 @@ fn report(what: &str, total: usize, comp: usize, mut times: Vec<f64>) {
 }
 
 pub fn main() {
-    let a: Vec<String> = std::env::args().collect();
-    let (files, reps, level, engine) = match a[1].as_str() {
-        "enc" => (&a[5..], a[4].parse::<usize>().unwrap(), a[3].parse::<i32>().unwrap(), a[2].as_str()),
-        _ => (&a[6..], a[5].parse::<usize>().unwrap(), a[4].parse::<i32>().unwrap(), a[2].as_str()),
+    let mut a: Vec<String> = std::env::args().collect();
+    let mut block = usize::MAX;
+    if a.len() > 2 && a[1] == "--block" {
+        block = a[2].parse().unwrap();
+        a.drain(1..3);
+    }
+    let enc = a[1] == "enc";
+    let (files, reps, level, engine) = if enc {
+        (&a[5..], a[4].parse::<usize>().unwrap(), a[3].parse::<i32>().unwrap(), a[2].as_str())
+    } else {
+        (&a[6..], a[5].parse::<usize>().unwrap(), a[4].parse::<i32>().unwrap(), a[2].as_str())
     };
-    let raws: Vec<Vec<u8>> = files.iter().map(|f| std::fs::read(f).unwrap()).collect();
+    let mut raws: Vec<Vec<u8>> = Vec::new();
+    for f in files {
+        let d = std::fs::read(f).unwrap();
+        raws.extend(d.chunks(block.min(d.len().max(1))).map(|c| c.to_vec()));
+    }
     let total: usize = raws.iter().map(|r| r.len()).sum();
     let p = Params::for_level(Level(level));
+    let maxlen = raws.iter().map(|r| r.len()).max().unwrap();
 
-    if a[1] == "enc" {
-        let mut dst = vec![0u8; raws.iter().map(|r| r.len()).max().unwrap() * 2 + 65536];
+    if enc {
+        let mut dst = vec![0u8; maxlen * 2 + 65536];
         let mut times = Vec::new();
         let mut comp = 0;
+        let mut e = lzmesh::Encoder::new(&p);
         for _ in 0..reps {
             comp = 0;
             let t = Instant::now();
             for r in &raws {
                 comp += match engine {
-                    "c" => lzmesh::compress_with(r, &p).unwrap().len(),
-                    "rust" => lzmesh::native::compress_with(r, &p).unwrap().len(),
+                    "ours" => e.compress_into(&mut dst, r).unwrap(),
                     _ => apple_enc(&mut dst, r),
                 };
             }
             times.push(t.elapsed().as_secs_f64());
         }
-        let label = if engine == "apple" { "enc apple".to_string() } else { format!("enc {engine} L{level}") };
+        let label = if engine == "apple" { "enc apple".to_string() } else { format!("enc ours L{level}") };
         report(&label, total, comp, times);
     } else {
         let source = a[3].as_str();
@@ -89,15 +102,15 @@ pub fn main() {
             })
             .collect();
         let comp: usize = streams.iter().map(|s| s.len()).sum();
-        let mut dst = vec![0u8; raws.iter().map(|r| r.len()).max().unwrap() + 64];
+        let mut dst = vec![0u8; maxlen];
         let mut times = Vec::new();
+        let mut dec = lzmesh::Decoder::new();
         for _ in 0..reps {
             let t = Instant::now();
             for (r, s) in raws.iter().zip(&streams) {
                 let d = &mut dst[..r.len()];
                 let n = match engine {
-                    "c" => lzmesh::decompress_into(d, s).unwrap(),
-                    "rust" => lzmesh::native::decompress_into(d, s).unwrap(),
+                    "ours" => dec.decompress_into(d, s).unwrap(),
                     _ => apple_dec(d, s),
                 };
                 assert_eq!(n, r.len());

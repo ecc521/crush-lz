@@ -158,7 +158,7 @@ static void run_one(const uint8_t *data, size_t size)
     // A quarter of the runs use raw params, often out of range, so the
     // encoder's clamps get exercised too.
     if ((data[1] & 3) == 0) {
-        prm.strategy = (crushlzmesh_strategy)(data[2] % 5);
+        prm.strategy = (crushlzmesh_strategy)(data[2] % 3 + 1);
         prm.hash_bits = (int8_t)data[3];
         prm.max_depth = (int8_t)data[4] * 9;
         prm.search_depth = (int8_t)data[4] * 9;

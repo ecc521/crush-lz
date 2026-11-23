@@ -13,8 +13,8 @@ Output bytes are proved only for the finite helpers named below.
 
 Out of scope:
 
-- **LZMESH**, both the C sources and the Rust crate. No proof target covers
-  it.
+- **LZMESH**, which is safe Rust (`#![forbid(unsafe_code)]`). No proof
+  target covers it.
 - The vendored upstream LZ4 compressor. Its capacity, scratch and
   return-value contracts are trusted (`TRUSTED` in `inventory.py`).
 - Rust safe wrappers, FFI, worker ownership and native dispatch. These are

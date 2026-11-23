@@ -198,9 +198,17 @@ pub fn encode_memory_estimate(algo: Algo, level: i32, threads: usize) -> usize {
             let (params, _) = crushlz4::Params::for_level(crushlz4::Level(level));
             crushlz4::scratch_size(&params)
         }
+        // The fixed part: about 1 MiB of stream buffers plus the hash
+        // tables. The Lazy and Optimal levels also take tables that grow
+        // with the input, which this leaves out.
         Algo::Lzmesh => {
-            let params = lzmesh::Params::for_level(lzmesh::Level(level));
-            lzmesh::scratch_size(&params)
+            let p = lzmesh::Params::for_level(lzmesh::Level(level));
+            let tables = match p.strategy {
+                lzmesh::Strategy::Fast => (2 << 18) + (1 << 16),
+                lzmesh::Strategy::Lazy => (8 << p.hash_bits) + (1 << 16),
+                lzmesh::Strategy::Optimal => (4 << p.hash_bits) + (1 << 16),
+            };
+            (1 << 20) + tables
         }
     }
 }

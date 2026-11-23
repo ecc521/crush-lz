@@ -2,9 +2,9 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Optimal parse over a binary-tree match finder, re-priced over passes.
 
-use super::block::dist_code;
-use super::huff::{MAX_CODE, huff_lengths};
-use super::{PRICE_SHIFT, Seq, ld16, ld32, match_len};
+use crate::block::dist_code;
+use crate::huff::{MAX_CODE, huff_lengths};
+use crate::encode::{PRICE_SHIFT, Seq, ld16, ld32, match_len};
 
 const NO_POS: u32 = u32::MAX;
 const INF: u32 = u32::MAX;

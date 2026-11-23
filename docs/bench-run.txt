@@ -2,7 +2,9 @@ blocks: 8000   block size: 65536   files: 500
 
 Measured 2026-11-08 with --sequential on Apple M5 Max Super cores
 (4.39-4.46 GHz), one engine per corpus pass, in eleven separate runs.
-83 levels and Apple's five encoders.
+80 levels and Apple's five encoders. The LZMESH rows were re-measured
+2026-11-22 the same way, in two runs (Apple's own LZMESH encode read 373
+vs 383 MB/s).
 
 Only per-engine rows are retained; selection-pool results from separate runs
 are not comparable. harness/tools/readme_table.py consumes the rows below.
@@ -44,23 +46,20 @@ apple-lzbitmap     APPLE        2.9655   66.28%       516M        8234M        6
 lzbitmap:10        ours         3.2453   69.19%       7.6M        7791M        6451M        0       0
 lzbitmap:11        ours         3.2528   69.26%     4.735M        7831M        6498M        0       0
 lzbitmap:12        ours         3.2565   69.29%     2.824M        7774M        6504M        0       0
-lzmesh:-5          ours         3.7064   73.02%     187.2M        1405M        3110M        0       0
-lzmesh:-4          ours         3.7064   73.02%     188.7M        1402M        3143M        0       0
-lzmesh:-3          ours         3.7064   73.02%     188.7M        1418M        3137M        0       0
-lzmesh:-2          ours         3.7064   73.02%     187.9M        1373M        3143M        0       0
-lzmesh:-1          ours         3.7064   73.02%     188.2M        1398M        3135M        0       0
-lzmesh:0           ours         3.7064   73.02%     187.8M        1364M        3141M        0       0
-lzmesh:1           ours         3.7374   73.24%     171.4M        1369M        3175M        0       0
-lzmesh:2           ours         3.7579   73.39%     158.7M        1443M        3205M        0       0
-lzmesh:3           ours         3.7735   73.50%     138.7M        1461M        3219M        0       0
-lzmesh:4           ours         3.7897   73.61%     103.1M        1463M        3247M        0       0
-lzmesh:5           ours         3.7977   73.67%     79.22M        1467M        3241M        0       0
-lzmesh:6           ours         3.8622   74.11%     19.67M        1493M        3243M        0       0
-lzmesh:7           ours         3.8786   74.22%     17.27M        1491M        3291M        0       0
-lzmesh:8           ours         3.9045   74.39%      11.7M        1520M        3289M        0       0
-lzmesh:9           ours         3.9120   74.44%     8.814M        1512M        3259M        0       0
-lzmesh:10          ours         3.9135   74.45%       8.2M        1525M        3308M        0       0
-apple-lzmesh       APPLE        3.6609   72.68%     383.1M        1227M        2745M        0       0
+lzmesh:-2          ours         3.2452   69.19%     273.9M        2476M        3095M        0       0
+lzmesh:-1          ours         3.6298   72.45%     218.2M        2327M        2948M        0       0
+lzmesh:0           ours         3.6854   72.87%     200.5M        2467M        3117M        0       0
+lzmesh:1           ours         3.7374   73.24%     159.2M        2436M        3098M        0       0
+lzmesh:2           ours         3.7579   73.39%     146.4M        2471M        3149M        0       0
+lzmesh:3           ours         3.7735   73.50%       125M        2484M        3165M        0       0
+lzmesh:4           ours         3.7897   73.61%     94.44M        2518M        3193M        0       0
+lzmesh:5           ours         3.7977   73.67%     77.87M        2517M        3208M        0       0
+lzmesh:6           ours         3.8622   74.11%     17.82M        2530M        3198M        0       0
+lzmesh:7           ours         3.8786   74.22%     15.26M        2529M        3196M        0       0
+lzmesh:8           ours         3.9045   74.39%     10.35M        2539M        3237M        0       0
+lzmesh:9           ours         3.9120   74.44%     7.891M        2535M        3232M        0       0
+lzmesh:10          ours         3.9135   74.45%     7.177M        2541M        3239M        0       0
+apple-lzmesh       APPLE        3.6609   72.68%     372.9M        2131M        2697M        0       0
 crushlzfse:-5      ours         2.8966   65.48%      1075M        2917M        2391M        0       0
 crushlzfse:-4      ours         3.0565   67.28%     962.6M        2949M        2455M        0       0
 crushlzfse:-3      ours         3.1801   68.55%     857.9M        2912M        2469M        0       0

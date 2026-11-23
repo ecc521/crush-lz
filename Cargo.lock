@@ -183,8 +183,12 @@ dependencies = [
 [[package]]
 name = "lzmesh"
 version = "0.1.0"
+
+[[package]]
+name = "lzmesh-capi"
+version = "0.1.0"
 dependencies = [
- "cc",
+ "lzmesh",
 ]
 
 [[package]]

@@ -10,7 +10,7 @@ CONFORMANCE_SRCS := $(wildcard $(HARNESS_ROOT)/conformance/*.c)
 CONFORMANCE_BINS := $(patsubst $(HARNESS_ROOT)/conformance/%.c,$(BUILD)/%,$(CONFORMANCE_SRCS))
 
 # Every codec source and header is a prerequisite of every binary.
-CODEC_HDRS := $(wildcard $(CRUSHLZFSE_CSRC)/*.h $(LZBITMAP_CSRC)/*.h $(LZ4_CSRC)/*.h $(LZMESH_CSRC)/*.h $(CORE)/*.h) \
+CODEC_HDRS := $(wildcard $(CRUSHLZFSE_CSRC)/*.h $(LZBITMAP_CSRC)/*.h $(LZ4_CSRC)/*.h $(LZMESH_INC)/*.h $(CORE)/*.h) \
               $(wildcard $(HARNESS_ROOT)/conformance/*.h)
 CODEC_DEPS := $(CODEC_SRCS) $(CODEC_HDRS)
 
@@ -46,7 +46,7 @@ probe: $(PROBE_BINS)
 # Sanitizer builds: ASan+UBSan and MSan (Linux clang only) for every test,
 # TSan for the threaded ones.
 SAN_CFLAGS  := -O1 -g -std=gnu99 -Wall -Wextra -fno-strict-aliasing $(ISA_CFLAGS) \
-               -I$(CRUSHLZFSE_CSRC) -I$(LZBITMAP_CSRC) -I$(LZ4_CSRC) -I$(LZMESH_CSRC) -I$(CORE)
+               -I$(CRUSHLZFSE_CSRC) -I$(LZBITMAP_CSRC) -I$(LZ4_CSRC) -I$(LZMESH_INC) -I$(CORE)
 ASAN_FLAGS  := -fsanitize=address,undefined -fno-omit-frame-pointer
 TSAN_FLAGS  := -fsanitize=thread
 MSAN_FLAGS  := -fsanitize=memory -fsanitize-memory-track-origins=2 -fno-omit-frame-pointer
@@ -69,8 +69,11 @@ sanitize: asan-check tsan-check
 $(BUILD) $(BUILD)/asan $(BUILD)/tsan $(BUILD)/msan:
 	@mkdir -p $@
 
-$(BUILD)/bench: $(HARNESS_ROOT)/bench/main.c $(CORE_SRCS) $(call codec_objs_all,$(BUILD)) | $(BUILD)
-	$(CC) $(CFLAGS) -pthread -o $@ $(filter %.c %.o,$^) $(LIBS) $(ENGINE_LIBS)
+$(LZMESH_LIB): $(LZMESH_RS)
+	$(CARGO) build --release -p lzmesh-capi
+
+$(BUILD)/bench: $(HARNESS_ROOT)/bench/main.c $(CORE_SRCS) $(call codec_objs_all,$(BUILD)) $(LZMESH_LIB) | $(BUILD)
+	$(CC) $(CFLAGS) -pthread -o $@ $(filter %.c %.o,$^) $(LZMESH_LIBS) $(LIBS) $(ENGINE_LIBS)
 
 # $(APPLE_LIBS) because the crushlzvn_{candidate,dispatch,greedy} tests compare
 # against Apple's libcompression under #ifdef __APPLE__; it is empty elsewhere.
@@ -320,8 +323,8 @@ $(BUILD)/crushlz4_sweep: $(HARNESS_ROOT)/tools/crushlz4_sweep.c \
 	$(CC) $(CFLAGS) -pthread -o $@ $(filter %.c %.o,$^) $(LIBS) $(APPLE_LIBS)
 
 $(BUILD)/level_table: $(HARNESS_ROOT)/tools/level_table.c \
-                    $(call codec_objs_all,$(BUILD)) | $(BUILD)
-	$(CC) $(CFLAGS) -pthread -o $@ $(filter %.c %.o,$^) $(LIBS) $(APPLE_LIBS)
+                    $(call codec_objs_all,$(BUILD)) $(LZMESH_LIB) | $(BUILD)
+	$(CC) $(CFLAGS) -pthread -o $@ $(filter %.c %.o,$^) $(LZMESH_LIBS) $(LIBS) $(APPLE_LIBS)
 
 
 # Binaries only; fixtures survive.

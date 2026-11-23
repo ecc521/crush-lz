@@ -3,13 +3,13 @@
 CRUSHLZFSE_CSRC := $(HARNESS_ROOT)/../crates/crushlzfse/csrc
 LZBITMAP_CSRC   := $(HARNESS_ROOT)/../crates/lzbitmap/csrc
 LZ4_CSRC        := $(HARNESS_ROOT)/../crates/crushlz4/csrc
-LZMESH_CSRC     := $(HARNESS_ROOT)/../crates/lzmesh/csrc
+LZMESH_INC      := $(HARNESS_ROOT)/lzmesh-capi/include
 CORE            := $(HARNESS_ROOT)/core
 
 CC ?= cc
 
 BASE_CFLAGS := -O3 -std=gnu99 -Wall -Wextra -fno-strict-aliasing -DNDEBUG \
-               -I$(CRUSHLZFSE_CSRC) -I$(LZBITMAP_CSRC) -I$(LZ4_CSRC) -I$(LZMESH_CSRC) -I$(CORE)
+               -I$(CRUSHLZFSE_CSRC) -I$(LZBITMAP_CSRC) -I$(LZ4_CSRC) -I$(LZMESH_INC) -I$(CORE)
 
 # x86-64 builds target Haswell (x86-64-v3: AVX2, BMI1/2, FMA, LZCNT, MOVBE),
 # which every Intel Mac macOS still supports has. lzbitmap's vector paths
@@ -48,12 +48,23 @@ CODEC_SRCS := \
   $(CRUSHLZFSE_CSRC)/crushlzfse.c \
   $(CRUSHLZFSE_CSRC)/crushlzvn.c \
   $(LZBITMAP_CSRC)/libzbitmap.c \
-  $(LZMESH_CSRC)/crushlzmesh.c \
   $(LZ4_CSRC)/crushlz4.c \
   $(LZ4_CSRC)/vendor/lz4/lz4.c \
   $(LZ4_CSRC)/vendor/lz4/lz4hc.c
 
 CORE_SRCS := $(CORE)/engines.c $(CORE)/oracle.c
+
+# LZMESH is Rust; the bench and level table link its C entry points as a
+# static library built by cargo.
+CARGO ?= cargo
+LZMESH_LIB := $(HARNESS_ROOT)/../target/release/liblzmesh_capi.a
+LZMESH_RS  := $(wildcard $(HARNESS_ROOT)/../crates/lzmesh/rust/*.rs $(HARNESS_ROOT)/lzmesh-capi/src/*.rs) \
+              $(HARNESS_ROOT)/../crates/lzmesh/Cargo.toml $(HARNESS_ROOT)/lzmesh-capi/Cargo.toml
+ifeq ($(UNAME_S),Darwin)
+  LZMESH_LIBS := $(LZMESH_LIB)
+else
+  LZMESH_LIBS := $(LZMESH_LIB) -lpthread -ldl -lm
+endif
 
 # lzfse_encode_base.c calls log2(), and Linux needs -lm for that.
 LIBS := -lm

@@ -183,10 +183,17 @@ Found by differential fuzzing against Apple's decoder
   claim more than the block has room for, up to a limit that depends on the
   index of the op being decoded:
   `lit_offset + run > r32(lits) + op_index` fails.
-- Not matched yet: Apple rejects some streams in which lane 7 overruns into
-  the lane-size trailer, and accepts others; no threshold on the overrun
-  separates them. Our decoder accepts these (about 0.07% of damaged streams
-  in the fuzzer) and never decodes a stream differently from Apple.
+- Lane overruns, observed with single-bit damage to lane bytes:
+  - Lanes 0..6: Apple accepts every overrun, reading the next lane's bytes as
+    continuation.
+  - Lane 7: Apple mostly accepts, reading the trailer bytes as lane data. It
+    rejects the rest, and no threshold on the overrun separates the two. The
+    rejections fit, though not exactly, a bound on an 8-byte reload: reject
+    when the reload would start more than 7 bytes past the lane's end. This
+    looks like a side effect of Apple's bit reader, not a format rule.
+  - Our decoder accepts all of these, decodes them as Apple does when Apple
+    accepts, and never reads outside the input. `examples/mesh_diff.rs`
+    counts the lane 7 cases separately as a known difference.
 
 ## Open questions
 
