@@ -41,7 +41,8 @@
     void p##cpy16(uint8_t *, const uint8_t *);                                \
     void p##cpy32(uint8_t *, const uint8_t *);                                \
     void p##copy_fwd(uint8_t *, const uint8_t *, uint32_t);                   \
-    const uint8_t *p##blend_table(void);
+    const uint8_t *p##blend_table(void);                                       \
+    unsigned p##dp_match(const uint16_t *, uint16_t, uint16_t, int);
 WRAP_DECL(R_)
 WRAP_DECL(D_)
 WRAP_DECL(P_)
@@ -249,12 +250,138 @@ static void test_combine(void)
     }
 }
 
+/* 32-bit lane intrinsics of the encoder's fast search helpers. Inputs are
+ * random, half of them biased toward 0, 0xffffffff and near-equal pairs;
+ * every shift count and shuffle immediate is covered. */
+static uint32_t lane32(void)
+{
+    uint64_t r = rnd();
+    switch (r & 7) {
+    case 0: return 0;
+    case 1: return 0xffffffffu;
+    case 2: return (uint32_t)(r >> 32) & 0xffffu;
+    default: return (uint32_t)(r >> 32);
+    }
+}
+
+static void test_lanes32(void)
+{
+    long n = exhaustive ? 2000000 : 50000;
+    current = "lanes32";
+    for (long i = 0; i < n; i++) {
+        uint32_t a[4], b[4], real[4], model[4], x = lane32();
+        int sh = (int)(i % 81) - 40, imm = (int)(i & 255), c = (int)(i % 32);
+        for (int k = 0; k < 4; k++) { a[k] = lane32(); b[k] = (i & 1) ? a[k] + (uint32_t)(rnd() & 3) : lane32(); }
+#if defined(__aarch64__)
+        M_uint32x4_t ma = M_vld1q_u32(a), mb = M_vld1q_u32(b);
+        int32_t s4[4] = { sh, -sh, sh + 256, (int32_t)(rnd() & 0xffffff00u) | (uint8_t)sh };
+        M_int32x4_t ms; memcpy(ms.v, s4, 16);
+        uint32x4_t ra = vld1q_u32(a), rb = vld1q_u32(b);
+        vst1q_u32(real, vminq_u32(ra, rb)); M_vst1q_u32(model, M_vminq_u32(ma, mb));
+        CHECK(memcmp(real, model, 16) == 0, "vminq_u32", i, 0);
+        CHECK(vminvq_u32(ra) == M_vminvq_u32(ma), "vminvq_u32", i, 0);
+        vst1q_u32(real, vorrq_u32(ra, rb)); M_vst1q_u32(model, M_vorrq_u32(ma, mb));
+        CHECK(memcmp(real, model, 16) == 0, "vorrq_u32", i, 0);
+        vst1q_u32(real, vdupq_n_u32(x)); M_vst1q_u32(model, M_vdupq_n_u32(x));
+        CHECK(memcmp(real, model, 16) == 0, "vdupq_n_u32", i, 0);
+        {
+            int32_t rs[4], ms4[4];
+            vst1q_s32(rs, vdupq_n_s32((int32_t)x)); memcpy(ms4, M_vdupq_n_s32((int32_t)x).v, 16);
+            CHECK(memcmp(rs, ms4, 16) == 0, "vdupq_n_s32", i, 0);
+        }
+        vst1q_u32(real, vshlq_u32(ra, vld1q_s32(s4))); M_vst1q_u32(model, M_vshlq_u32(ma, ms));
+        CHECK(memcmp(real, model, 16) == 0, "vshlq_u32", i, sh);
+        switch (c & 3) {
+        case 0: vst1q_u32(real, vshlq_n_u32(ra, 20)); M_vst1q_u32(model, M_vshlq_n_u32(ma, 20)); break;
+        case 1: vst1q_u32(real, vshlq_n_u32(ra, 0)); M_vst1q_u32(model, M_vshlq_n_u32(ma, 0)); break;
+        case 2: vst1q_u32(real, vshlq_n_u32(ra, 31)); M_vst1q_u32(model, M_vshlq_n_u32(ma, 31)); break;
+        default: vst1q_u32(real, vshlq_n_u32(ra, 12)); M_vst1q_u32(model, M_vshlq_n_u32(ma, 12)); break;
+        }
+        CHECK(memcmp(real, model, 16) == 0, "vshlq_n_u32", i, c & 3);
+        vst1q_u32(real, vsubq_u32(ra, rb)); M_vst1q_u32(model, M_vsubq_u32(ma, mb));
+        CHECK(memcmp(real, model, 16) == 0, "vsubq_u32", i, 0);
+        vst1q_u32(real, vandq_u32(ra, rb)); M_vst1q_u32(model, M_vandq_u32(ma, mb));
+        CHECK(memcmp(real, model, 16) == 0, "vandq_u32", i, 0);
+        vst1q_u32(real, vcleq_u32(ra, rb)); M_vst1q_u32(model, M_vcleq_u32(ma, mb));
+        CHECK(memcmp(real, model, 16) == 0, "vcleq_u32", i, 0);
+        {
+            uint32x4_t rm = vcleq_u32(rb, ra);
+            M_uint32x4_t mm = M_vcleq_u32(mb, ma);
+            vst1q_u32(real, vbslq_u32(rm, ra, rb)); M_vst1q_u32(model, M_vbslq_u32(mm, ma, mb));
+            CHECK(memcmp(real, model, 16) == 0, "vbslq_u32 (mask)", i, 0);
+            vst1q_u32(real, vbslq_u32(vld1q_u32(b), ra, vdupq_n_u32(x)));
+            M_vst1q_u32(model, M_vbslq_u32(mb, ma, M_vdupq_n_u32(x)));
+            CHECK(memcmp(real, model, 16) == 0, "vbslq_u32 (bits)", i, 0);
+        }
+        CHECK(vgetq_lane_u32(ra, 0) == M_vgetq_lane_u32(ma, 0) && vgetq_lane_u32(ra, 1) == M_vgetq_lane_u32(ma, 1) &&
+              vgetq_lane_u32(ra, 2) == M_vgetq_lane_u32(ma, 2) && vgetq_lane_u32(ra, 3) == M_vgetq_lane_u32(ma, 3),
+              "vgetq_lane_u32", i, 0);
+#else
+        M_m128i ma = M_mm_loadu_si128((const uint8_t *)a), mb = M_mm_loadu_si128((const uint8_t *)b);
+        __m128i ra = _mm_loadu_si128((const __m128i *)(const void *)a);
+        __m128i rb = _mm_loadu_si128((const __m128i *)(const void *)b);
+#define SSE_CMP(rv, mv, what) do { _mm_storeu_si128((__m128i *)(void *)real, rv); \
+        M_mm_storeu_si128((uint8_t *)model, mv); CHECK(memcmp(real, model, 16) == 0, what, i, imm); } while (0)
+        SSE_CMP(_mm_min_epu32(ra, rb), M_mm_min_epu32(ma, mb), "_mm_min_epu32");
+        SSE_CMP(_mm_or_si128(ra, rb), M_mm_or_si128(ma, mb), "_mm_or_si128");
+        SSE_CMP(_mm_set1_epi32((int)x), M_mm_set1_epi32((int)x), "_mm_set1_epi32");
+        CHECK(_mm_cvtsi128_si32(ra) == M_mm_cvtsi128_si32(ma), "_mm_cvtsi128_si32", i, 0);
+        CHECK(_mm_movemask_epi8(ra) == M_mm_movemask_epi8(ma), "_mm_movemask_epi8", i, 0);
+        {
+            volatile int vc = (int)(i % 41);
+            SSE_CMP(_mm_sll_epi32(ra, _mm_cvtsi32_si128(vc)), M_mm_slli_epi32(ma, vc), "_mm_slli_epi32 (count)");
+        }
+        SSE_CMP(_mm_slli_epi32(ra, 20), M_mm_slli_epi32(ma, 20), "_mm_slli_epi32 20");
+        SSE_CMP(_mm_slli_epi32(ra, 12), M_mm_slli_epi32(ma, 12), "_mm_slli_epi32 12");
+        SSE_CMP(_mm_sub_epi32(ra, rb), M_mm_sub_epi32(ma, mb), "_mm_sub_epi32");
+        SSE_CMP(_mm_and_si128(ra, rb), M_mm_and_si128(ma, mb), "_mm_and_si128");
+        SSE_CMP(_mm_cmpeq_epi32(ra, rb), M_mm_cmpeq_epi32(ma, mb), "_mm_cmpeq_epi32");
+        SSE_CMP(_mm_blendv_epi8(ra, rb, _mm_cmpeq_epi32(ra, rb)), M_mm_blendv_epi8(ma, mb, M_mm_cmpeq_epi32(ma, mb)),
+                "_mm_blendv_epi8 (mask)");
+        SSE_CMP(_mm_blendv_epi8(ra, rb, _mm_set1_epi32((int)x)), M_mm_blendv_epi8(ma, mb, M_mm_set1_epi32((int)x)),
+                "_mm_blendv_epi8 (bits)");
+        CHECK(_mm_extract_epi32(ra, 0) == M_mm_extract_epi32(ma, 0) && _mm_extract_epi32(ra, 1) == M_mm_extract_epi32(ma, 1) &&
+              _mm_extract_epi32(ra, 2) == M_mm_extract_epi32(ma, 2) && _mm_extract_epi32(ra, 3) == M_mm_extract_epi32(ma, 3),
+              "_mm_extract_epi32", i, 0);
+        SSE_CMP(_mm_cvtsi32_si128((int)x), M_mm_cvtsi32_si128((int)x), "_mm_cvtsi32_si128");
+        {
+            /* Counts 0..40, then the full low quadword of b. */
+            __m128i rc = (i & 2) ? rb : _mm_cvtsi32_si128((int)(i % 41));
+            M_m128i mc = (i & 2) ? mb : M_mm_cvtsi32_si128((int)(i % 41));
+            SSE_CMP(_mm_srl_epi32(ra, rc), M_mm_srl_epi32(ma, mc), "_mm_srl_epi32");
+        }
+#if defined(__AVX2__)
+        {
+            uint8_t buf[32], rv[32];
+            for (int k = 0; k < 32; k++) buf[k] = (uint8_t)rnd();
+            _mm256_storeu_si256((__m256i *)(void *)rv, _mm256_loadu_si256((const __m256i *)(const void *)buf));
+            M_m256i mv = M_mm256_loadu_si256(buf);
+            CHECK(memcmp(rv, mv.b, 32) == 0, "_mm256_loadu_si256", i, 0);
+        }
+#endif
+#define SSE_PSHUFD(k) case k: SSE_CMP(_mm_shuffle_epi32(ra, k), M_mm_shuffle_epi32(ma, k), "_mm_shuffle_epi32"); break;
+#define SSE_PSHUFD16(k) SSE_PSHUFD(k) SSE_PSHUFD(k + 1) SSE_PSHUFD(k + 2) SSE_PSHUFD(k + 3) \
+        SSE_PSHUFD(k + 4) SSE_PSHUFD(k + 5) SSE_PSHUFD(k + 6) SSE_PSHUFD(k + 7) \
+        SSE_PSHUFD(k + 8) SSE_PSHUFD(k + 9) SSE_PSHUFD(k + 10) SSE_PSHUFD(k + 11) \
+        SSE_PSHUFD(k + 12) SSE_PSHUFD(k + 13) SSE_PSHUFD(k + 14) SSE_PSHUFD(k + 15)
+        switch (imm) {
+        SSE_PSHUFD16(0) SSE_PSHUFD16(16) SSE_PSHUFD16(32) SSE_PSHUFD16(48)
+        SSE_PSHUFD16(64) SSE_PSHUFD16(80) SSE_PSHUFD16(96) SSE_PSHUFD16(112)
+        SSE_PSHUFD16(128) SSE_PSHUFD16(144) SSE_PSHUFD16(160) SSE_PSHUFD16(176)
+        SSE_PSHUFD16(192) SSE_PSHUFD16(208) SSE_PSHUFD16(224) SSE_PSHUFD16(240)
+        }
+        (void)sh; (void)c;
+#endif
+    }
+}
+
 #else
 static void skipped(void) { printf("  (intrinsic suites skipped: no SSE4.1 in this build)\n"); }
 #define test_loads skipped
 #define test_stores skipped
 #define test_table_lookup skipped
 #define test_combine skipped
+#define test_lanes32 skipped
 #endif
 
 /* ---- scalar builtins against table references -------------------------- */
@@ -468,6 +595,39 @@ static void test_copy_fwd(void)
     free(ref);
 }
 
+/* The DP's stay lookup, three ways against a scalar reference, with small
+ * candidate alphabets so matches and repeats are common. */
+static void test_dp_match(void)
+{
+    typedef unsigned (*match_fn)(const uint16_t *, uint16_t, uint16_t, int);
+    static const match_fn f[3] = {R_dp_match, D_dp_match, P_dp_match};
+    uint16_t *end = (uint16_t *)(guarded(1) + page);
+    long n = exhaustive ? 20000000 : 400000;
+    current = "dp_match";
+    for (long i = 0; i < n; i++) {
+        int nvec = 1 << (rnd() % 3), w = 8 * nvec;
+        uint16_t *c = end - w;
+        uint16_t npp = (uint16_t)(rnd() % (w + 2)), alphabet = (uint16_t)(1 + rnd() % 40);
+        uint16_t p;
+        unsigned ref = 0;
+        for (int k = 0; k < w; k++)
+            c[k] = (uint16_t)(rnd() % 4 == 0 ? rnd() : rnd() % alphabet);
+        p = (uint16_t)(rnd() % 8 == 0 ? rnd() : rnd() % alphabet);
+        for (int l = 0; l < 8; l++) {
+            unsigned lane = 0;
+            for (int j = 0; j < nvec; j++) {
+                int q = 8 * j + l;
+                if (c[q] == p && q < npp)
+                    lane |= (unsigned)q + 1;
+            }
+            if (lane > ref)
+                ref = lane;
+        }
+        for (int impl = 0; impl < 3; impl++)
+            CHECK(f[impl](c, npp, p, nvec) == ref, "dp_match", i, impl);
+    }
+}
+
 int main(void)
 {
     const char *e = getenv("SIMD_VALIDATE_EXHAUSTIVE");
@@ -492,10 +652,12 @@ int main(void)
     RUN(test_stores);
     RUN(test_table_lookup);
     RUN(test_combine);
+    RUN(test_lanes32);
     RUN(test_builtins);
     RUN(test_blends);
     RUN(test_fixed_copies);
     RUN(test_copy_fwd);
+    RUN(test_dp_match);
     printf("%s: %llu checks, %llu failures\n", failures ? "FAIL" : "PASS", checks, failures);
     return failures ? 1 : 0;
 }

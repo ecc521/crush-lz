@@ -329,11 +329,16 @@ static void lzfse_table_search(lzfse_encoder_state *s, lzfse_compressed_block_he
 #if defined(CRUSHLZFSE_DISPATCH_PROOF)
 static __attribute__((noinline)) int lzfse_encode_matches(lzfse_encoder_state *s)
 LZFSE_REQUIRES(__CPROVER_rw_ok(s, sizeof *s))
+LZFSE_REQUIRES(LZFSE_ENCODE_DST_OK(s))
+LZFSE_REQUIRES(LZFSE_ENCODE_AUX_OK(s))
+LZFSE_REQUIRES(LZFSE_ENCODE_BLOCK_OK(s))
 LZFSE_ENCODE_OUTPUT_FRAME(s)
 LZFSE_ENSURES(LZFSE_ENCODE_STATUS(__CPROVER_return_value))
 LZFSE_ENSURES(LZFSE_ENCODE_KEEPS_BUFFERS(s))
 LZFSE_ENSURES(LZFSE_ENCODE_DST_IN_RANGE(s))
 LZFSE_ENSURES(s->src_literal == __CPROVER_old(s->src_literal))
+LZFSE_ENSURES(LZFSE_ENCODE_BLOCK_OK(s))
+LZFSE_ENSURES(LZFSE_ENCODE_KEEPS_AUX(s))
 #else
 static int lzfse_encode_matches(lzfse_encoder_state *s)
 #endif
@@ -539,11 +544,22 @@ FULL:
 #if defined(CRUSHLZFSE_PUSH_MATCH_PROOF) || defined(CRUSHLZFSE_PUSH_LMD_PROOF)
 static __attribute__((noinline)) int lzfse_push_lmd(lzfse_encoder_state *s, uint32_t L, uint32_t M, uint32_t D)
 LZFSE_REQUIRES(__CPROVER_rw_ok(s, sizeof *s))
+LZFSE_REQUIRES(L > 0 || M > 0)
+LZFSE_REQUIRES(LZFSE_ENCODE_LMD_OK(L, M, D))
+LZFSE_REQUIRES(LZFSE_ENCODE_SRC_OK(s))
+LZFSE_REQUIRES((lzfse_offset)L <= s->src_end - s->src_literal)
+LZFSE_REQUIRES((lzfse_offset)M <= s->src_end - s->src_literal - (lzfse_offset)L)
+LZFSE_REQUIRES(LZFSE_ENCODE_AUX_OK(s))
+LZFSE_REQUIRES(LZFSE_ENCODE_BLOCK_OK(s))
 LZFSE_ENCODE_OUTPUT_FRAME(s)
 LZFSE_ENSURES(LZFSE_ENCODE_STATUS(__CPROVER_return_value))
+LZFSE_ENSURES(LZFSE_ENCODE_ADVANCES(__CPROVER_return_value, s, (lzfse_offset)L + (lzfse_offset)M))
 LZFSE_ENSURES(LZFSE_ENCODE_KEEPS_BUFFERS(s))
 LZFSE_ENSURES(s->dst == __CPROVER_old(s->dst))
 LZFSE_ENSURES(s->src_literal >= 0 && s->src_literal <= s->src_end)
+LZFSE_ENSURES(s->n_matches >= __CPROVER_old(s->n_matches))
+LZFSE_ENSURES(LZFSE_ENCODE_BLOCK_OK(s))
+LZFSE_ENSURES(LZFSE_ENCODE_KEEPS_AUX(s))
 #else
 static inline int lzfse_push_lmd(lzfse_encoder_state *s, uint32_t L, uint32_t M, uint32_t D)
 #endif
@@ -574,11 +590,20 @@ static __attribute__((noinline)) int lzfse_push_match(lzfse_encoder_state *s, co
 LZFSE_REQUIRES(__CPROVER_rw_ok(s, sizeof *s))
 LZFSE_REQUIRES(match != NULL && __CPROVER_r_ok(match, sizeof *match))
 LZFSE_REQUIRES(s->src_literal >= 0 && s->src_literal <= s->src_end)
+LZFSE_REQUIRES(LZFSE_ENCODE_MATCH_D_OK(match))
+LZFSE_REQUIRES(LZFSE_ENCODE_SRC_OK(s))
+LZFSE_REQUIRES(LZFSE_ENCODE_MATCH_FITS(s, match))
+LZFSE_REQUIRES(LZFSE_ENCODE_AUX_OK(s))
+LZFSE_REQUIRES(LZFSE_ENCODE_BLOCK_OK(s))
 LZFSE_ENCODE_OUTPUT_FRAME(s)
 LZFSE_ENSURES(LZFSE_ENCODE_STATUS(__CPROVER_return_value))
+LZFSE_ENSURES(LZFSE_ENCODE_ADVANCES(__CPROVER_return_value, s, __CPROVER_old(match->pos) + (lzfse_offset)__CPROVER_old(match->length) -
+                                    __CPROVER_old(s->src_literal)))
 LZFSE_ENSURES(LZFSE_ENCODE_KEEPS_BUFFERS(s))
 LZFSE_ENSURES(s->dst == __CPROVER_old(s->dst))
 LZFSE_ENSURES(s->src_literal >= 0 && s->src_literal <= s->src_end)
+LZFSE_ENSURES(LZFSE_ENCODE_BLOCK_OK(s))
+LZFSE_ENSURES(LZFSE_ENCODE_KEEPS_AUX(s))
 #else
 static int lzfse_push_match(lzfse_encoder_state *s, const lzfse_match *match)
 #endif
@@ -619,11 +644,21 @@ static __attribute__((noinline)) int lzfse_backend_match(lzfse_encoder_state *s,
 LZFSE_REQUIRES(__CPROVER_rw_ok(s, sizeof *s))
 LZFSE_REQUIRES(match != NULL && __CPROVER_r_ok(match, sizeof *match))
 LZFSE_REQUIRES(s->src_literal >= 0 && s->src_literal <= s->src_end)
+LZFSE_REQUIRES(LZFSE_ENCODE_MATCH_D_OK(match))
+LZFSE_REQUIRES(LZFSE_ENCODE_SRC_OK(s))
+LZFSE_REQUIRES(LZFSE_ENCODE_MATCH_FITS(s, match))
+LZFSE_REQUIRES(LZFSE_ENCODE_DST_OK(s))
+LZFSE_REQUIRES(LZFSE_ENCODE_AUX_OK(s))
+LZFSE_REQUIRES(LZFSE_ENCODE_BLOCK_OK(s))
 LZFSE_ENCODE_OUTPUT_FRAME(s)
 LZFSE_ENSURES(LZFSE_ENCODE_STATUS(__CPROVER_return_value))
+LZFSE_ENSURES(LZFSE_ENCODE_ADVANCES(__CPROVER_return_value, s, __CPROVER_old(match->pos) + (lzfse_offset)__CPROVER_old(match->length) -
+                                    __CPROVER_old(s->src_literal)))
 LZFSE_ENSURES(LZFSE_ENCODE_KEEPS_BUFFERS(s))
 LZFSE_ENSURES(LZFSE_ENCODE_DST_IN_RANGE(s))
 LZFSE_ENSURES(s->src_literal >= 0 && s->src_literal <= s->src_end)
+LZFSE_ENSURES(LZFSE_ENCODE_BLOCK_OK(s))
+LZFSE_ENSURES(LZFSE_ENCODE_KEEPS_AUX(s))
 #else
 static int lzfse_backend_match(lzfse_encoder_state *s, const lzfse_match *match)
 #endif
@@ -642,11 +677,18 @@ LZFSE_REQUIRES(LZFSE_ENCODE_DST_IN_RANGE(s))
 LZFSE_REQUIRES(s->src_end >= 0 && s->src_end <= PTRDIFF_MAX)
 LZFSE_REQUIRES(s->src_literal >= 0 && s->src_literal <= s->src_end)
 LZFSE_REQUIRES(L >= 0 && L <= s->src_end - s->src_literal)
+LZFSE_REQUIRES(LZFSE_ENCODE_SRC_OK(s))
+LZFSE_REQUIRES(LZFSE_ENCODE_DST_OK(s))
+LZFSE_REQUIRES(LZFSE_ENCODE_AUX_OK(s))
+LZFSE_REQUIRES(LZFSE_ENCODE_BLOCK_OK(s))
 LZFSE_ENCODE_OUTPUT_FRAME(s)
 LZFSE_ENSURES(LZFSE_ENCODE_STATUS(__CPROVER_return_value))
+LZFSE_ENSURES(LZFSE_ENCODE_ADVANCES(__CPROVER_return_value, s, L))
 LZFSE_ENSURES(LZFSE_ENCODE_KEEPS_BUFFERS(s))
 LZFSE_ENSURES(LZFSE_ENCODE_DST_IN_RANGE(s))
 LZFSE_ENSURES(s->src_literal >= 0 && s->src_literal <= s->src_end)
+LZFSE_ENSURES(LZFSE_ENCODE_BLOCK_OK(s))
+LZFSE_ENSURES(LZFSE_ENCODE_KEEPS_AUX(s))
 #else
 static int lzfse_backend_literals(lzfse_encoder_state *s, lzfse_offset L)
 #endif
@@ -1453,6 +1495,10 @@ static __attribute__((noinline)) int lzfse_zopt_commit(lzfse_encoder_state *s, l
                                                        lzfse_offset total_len, lzfse_offset search_end,
                                                        size_t cstride)
 LZFSE_REQUIRES(__CPROVER_rw_ok(s, sizeof *s))
+LZFSE_REQUIRES(LZFSE_ENCODE_DST_OK(s))
+LZFSE_REQUIRES(LZFSE_ENCODE_SRC_OK(s))
+LZFSE_REQUIRES(LZFSE_ENCODE_AUX_OK(s))
+LZFSE_REQUIRES(LZFSE_ENCODE_BLOCK_OK(s))
 LZFSE_REQUIRES(z != NULL && __CPROVER_rw_ok(z, sizeof *z))
 LZFSE_REQUIRES(LZFSE_ENCODE_DST_IN_RANGE(s))
 LZFSE_REQUIRES(s->src_literal >= 0 && s->src_literal <= s->src_end)
@@ -1461,6 +1507,8 @@ LZFSE_ENSURES(__CPROVER_return_value == 0 || __CPROVER_return_value == 1)
 LZFSE_ENSURES(LZFSE_ENCODE_KEEPS_BUFFERS(s))
 LZFSE_ENSURES(LZFSE_ENCODE_DST_IN_RANGE(s))
 LZFSE_ENSURES(s->src_literal >= 0 && s->src_literal <= s->src_end)
+LZFSE_ENSURES(LZFSE_ENCODE_BLOCK_OK(s))
+LZFSE_ENSURES(LZFSE_ENCODE_KEEPS_AUX(s))
 #else
 static int lzfse_zopt_commit(lzfse_encoder_state *s, lzfse_zopt_scratch *z,
                              int32_t n_splits,
@@ -1543,9 +1591,6 @@ int lzfse_encode_base(lzfse_encoder_state *s) {
   assert(s->src_encode_i == 0); // single-shot usage only, see file header
 
   // The caller carves s->zopt out of its scratch (crushlzfse.c).
-#ifndef CRUSHLZFSE_DISPATCH_PROOF
-  assert(s->zopt != NULL);
-#endif
   if (s->zopt == NULL) return LZFSE_STATUS_ERROR;
   lzfse_zopt_scratch *z = s->zopt;
 
@@ -1656,8 +1701,34 @@ LZFSE_INLINE int crushlzfse_fast_emit(lzfse_encoder_state *s, lzfse_offset ancho
 // Advances ip past an unmatched probe of `probed` positions. Also bounds a
 // literal run, as the greedy strategy does, so it can never outgrow
 // LZFSE_LITERALS_PER_BLOCK on its own.
+#if defined(CRUSHLZFSE_FAST_STEP_PROOF)
+static __attribute__((noinline)) int crushlzfse_fast_skip(lzfse_encoder_state *s, lzfse_offset anchor, lzfse_offset *ip,
+                                                         int probed, int skip_shift, lzfse_offset max_step)
+LZFSE_REQUIRES(__CPROVER_rw_ok(s, sizeof *s))
+LZFSE_REQUIRES(ip != NULL && __CPROVER_rw_ok(ip, sizeof *ip) && !__CPROVER_same_object(ip, s))
+LZFSE_REQUIRES(LZFSE_ENCODE_SRC_OK(s))
+LZFSE_REQUIRES(LZFSE_ENCODE_DST_OK(s))
+LZFSE_REQUIRES(LZFSE_ENCODE_AUX_OK(s))
+LZFSE_REQUIRES(LZFSE_ENCODE_BLOCK_OK(s))
+LZFSE_REQUIRES(anchor == s->src_literal && anchor <= *ip && *ip <= s->src_end + 64)
+LZFSE_REQUIRES(probed >= 1 && probed <= 2)
+LZFSE_REQUIRES(skip_shift >= 1 && skip_shift <= 31)
+LZFSE_REQUIRES(max_step >= probed && max_step <= 64)
+LZFSE_ENCODE_OUTPUT_FRAME(s)
+LZFSE_ASSIGNS(*ip)
+LZFSE_ENSURES(__CPROVER_return_value == LZFSE_STATUS_OK || __CPROVER_return_value == LZFSE_STATUS_DST_FULL)
+LZFSE_ENSURES(*ip >= __CPROVER_old(*ip) + probed && *ip <= __CPROVER_old(*ip) + max_step)
+LZFSE_ENSURES(s->src_literal >= __CPROVER_old(s->src_literal) && s->src_literal <= s->src_end)
+LZFSE_ENSURES(s->src_literal <= *ip)
+LZFSE_ENSURES(LZFSE_ENCODE_KEEPS_BUFFERS(s))
+LZFSE_ENSURES(LZFSE_ENCODE_DST_IN_RANGE(s))
+LZFSE_ENSURES(LZFSE_ENCODE_BLOCK_OK(s))
+LZFSE_ENSURES(LZFSE_ENCODE_KEEPS_AUX(s))
+#else
 LZFSE_INLINE int crushlzfse_fast_skip(lzfse_encoder_state *s, lzfse_offset anchor, lzfse_offset *ip,
-                                      int probed, int skip_shift, lzfse_offset max_step) {
+                                      int probed, int skip_shift, lzfse_offset max_step)
+#endif
+{
   lzfse_offset step = probed + ((*ip - anchor) >> skip_shift);
   *ip += step < max_step ? step : max_step;
   if (*ip - anchor > 8 * LZFSE_ENCODE_MAX_L_VALUE)
@@ -1670,6 +1741,10 @@ static __attribute__((noinline)) int crushlzfse_encode_base_fast_impl(lzfse_enco
                                                                       int skip_shift, int max_step, int long_table, int lazy,
                                                                       uint16_t *table, uint16_t *ltable)
 LZFSE_REQUIRES(__CPROVER_rw_ok(s, sizeof *s))
+LZFSE_REQUIRES(LZFSE_ENCODE_DST_OK(s))
+LZFSE_REQUIRES(LZFSE_ENCODE_SRC_OK(s))
+LZFSE_REQUIRES(LZFSE_ENCODE_AUX_OK(s))
+LZFSE_REQUIRES(LZFSE_ENCODE_BLOCK_OK(s))
 LZFSE_ENCODE_OUTPUT_FRAME(s)
 LZFSE_REQUIRES(hash_bits >= 10 && hash_bits <= 16)
 LZFSE_REQUIRES(min_match >= 4 && min_match <= (long_table || lazy ? 6 : 8))
@@ -1685,6 +1760,8 @@ LZFSE_ENSURES(LZFSE_ENCODE_STATUS(__CPROVER_return_value))
 LZFSE_ENSURES(LZFSE_ENCODE_KEEPS_BUFFERS(s))
 LZFSE_ENSURES(LZFSE_ENCODE_DST_IN_RANGE(s))
 LZFSE_ENSURES(s->src_literal >= 0 && s->src_literal <= s->src_end)
+LZFSE_ENSURES(LZFSE_ENCODE_BLOCK_OK(s))
+LZFSE_ENSURES(LZFSE_ENCODE_KEEPS_AUX(s))
 #else
 LZFSE_INLINE int crushlzfse_encode_base_fast_impl(lzfse_encoder_state *s, int hash_bits, int min_match,
                                                   int skip_shift, int max_step, int long_table, int lazy,
@@ -1859,6 +1936,10 @@ static __attribute__((noinline)) int crushlzfse_encode_base_lazy_hw(lzfse_encode
                                                                     int lookahead, int32_t *hist_pos, uint8_t *hist_tag,
                                                                     uint16_t *hist_cursor)
 LZFSE_REQUIRES(__CPROVER_rw_ok(s, sizeof *s))
+LZFSE_REQUIRES(LZFSE_ENCODE_DST_OK(s))
+LZFSE_REQUIRES(LZFSE_ENCODE_SRC_OK(s))
+LZFSE_REQUIRES(LZFSE_ENCODE_AUX_OK(s))
+LZFSE_REQUIRES(LZFSE_ENCODE_BLOCK_OK(s))
 LZFSE_ENCODE_OUTPUT_FRAME(s)
 LZFSE_REQUIRES(hash_bits >= 10 && hash_bits <= 16)
 LZFSE_REQUIRES(hash_width >= 1 && hash_width <= 32)
@@ -1872,6 +1953,8 @@ LZFSE_ENSURES(LZFSE_ENCODE_STATUS(__CPROVER_return_value))
 LZFSE_ENSURES(LZFSE_ENCODE_KEEPS_BUFFERS(s))
 LZFSE_ENSURES(LZFSE_ENCODE_DST_IN_RANGE(s))
 LZFSE_ENSURES(s->src_literal >= 0 && s->src_literal <= s->src_end)
+LZFSE_ENSURES(LZFSE_ENCODE_BLOCK_OK(s))
+LZFSE_ENSURES(LZFSE_ENCODE_KEEPS_AUX(s))
 #else
 LZFSE_INLINE int crushlzfse_encode_base_lazy_hw(lzfse_encoder_state *s, int hash_bits, int hash_width,
                                                 int lookahead, int32_t *hist_pos, uint8_t *hist_tag,

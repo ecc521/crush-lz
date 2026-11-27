@@ -40,10 +40,10 @@ int main(void) {
       LZVN_ZOPT_DEFAULT_STORE_LIMIT < LZVN_ZOPT_MAX_STORE_LIMIT ? LZVN_ZOPT_DEFAULT_STORE_LIMIT : LZVN_ZOPT_MAX_STORE_LIMIT;
   size_t zopt_size = lzvn_zopt_scratch_size(cand_capacity, LZVN_ZOPT_DEFAULT_HASH_BITS);
   lzvn_zopt_scratch *z = (lzvn_zopt_scratch *)malloc(zopt_size);
-  lzvn_zopt_scratch_init(z, cand_capacity, LZVN_ZOPT_DEFAULT_HASH_BITS);
+  lzvn_zopt_scratch_init(z, z, cand_capacity, LZVN_ZOPT_DEFAULT_HASH_BITS);
   size_t pareto_size = lzvn_pareto_scratch_size(1);
   lzvn_pareto_scratch *p = (lzvn_pareto_scratch *)malloc(pareto_size);
-  lzvn_pareto_scratch_init(p, 1);
+  lzvn_pareto_scratch_init(p, p, 1);
   z->search_depth = 256;
   const int32_t max_tuples = z->max_tuples;
 

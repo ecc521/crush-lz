@@ -48,9 +48,9 @@ __CPROVER_requires(__CPROVER_w_ok(scratch_buffer, sizeof(lzfse_decoder_state)) &
                    LZFSE_OFFSET(scratch_buffer) % _Alignof(lzfse_decoder_state) == 0)
 __CPROVER_requires(src_size == 0 || !__CPROVER_same_object(src_buffer, scratch_buffer))
 __CPROVER_requires(dst_size == 0 || !__CPROVER_same_object(dst_buffer, scratch_buffer))
-__CPROVER_assigns(__CPROVER_object_upto(scratch_buffer, sizeof(lzfse_decoder_state)),
-                  lzfse_proof_tables_ok)
+__CPROVER_assigns(__CPROVER_object_upto(scratch_buffer, sizeof(lzfse_decoder_state)))
 __CPROVER_assigns(dst_size != 0: __CPROVER_object_upto(dst_buffer, dst_size))
+LZFSE_PROOF_DECODE_EXTRA_ASSIGNS()
 __CPROVER_ensures(__CPROVER_return_value <= dst_size)
 #endif
 {
@@ -67,13 +67,6 @@ __CPROVER_ensures(__CPROVER_return_value <= dst_size)
   // on a reused scratch buffer would leak a prior decode's literal bytes
   // into this one.
   memset(s, 0x00, sizeof(*s));
-#ifdef LZFSE_PROOF
-  // Zeroed rows are valid rows; this is where the table ghost starts.
-  __CPROVER_assert(LZFSE_PROOF_LITERAL_TABLE_OK(&s->compressed_lzfse_block_state, _z) &&
-                       LZFSE_PROOF_VALUE_TABLES_OK(&s->compressed_lzfse_block_state, _z),
-                   "zeroed decoder tables are valid");
-  lzfse_proof_tables_ok = 1;
-#endif
 
   s->src = src_buffer;
   s->src_begin = src_buffer;
@@ -100,10 +93,10 @@ __CPROVER_requires(scratch_buffer == NULL ||
                     LZFSE_OFFSET(scratch_buffer) % _Alignof(lzfse_decoder_state) == 0 &&
                     (src_size == 0 || !__CPROVER_same_object(src_buffer, scratch_buffer)) &&
                     (dst_size == 0 || !__CPROVER_same_object(dst_buffer, scratch_buffer))))
-__CPROVER_assigns(lzfse_proof_tables_ok)
 __CPROVER_assigns(scratch_buffer != NULL:
                   __CPROVER_object_upto(scratch_buffer, sizeof(lzfse_decoder_state)))
 __CPROVER_assigns(dst_size != 0: __CPROVER_object_upto(dst_buffer, dst_size))
+LZFSE_PROOF_DECODE_EXTRA_ASSIGNS()
 __CPROVER_ensures(__CPROVER_return_value <= dst_size)
 #endif
 {

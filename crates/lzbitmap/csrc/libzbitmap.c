@@ -4723,7 +4723,9 @@ void zbm_row_loop_w(struct zbm_compress_state *state, int *run_bmprot_io, int *r
             int l0, l1;
 
             ZBM_STAT(1);
-            k.bandv = vdupq_n_u32((pos < ZBM_GREEDY_REACH ? pos : ZBM_GREEDY_REACH) - 8u);
+            const uint32_t band = (pos < ZBM_GREEDY_REACH ? pos : ZBM_GREEDY_REACH) - 8u;
+
+            k.bandv = vdupq_n_u32(band);
             k.nv2 = vreinterpretq_u8_u64(vdupq_n_u64(needle));
             if(la)
                 k.nx16 = vld1q_u8(src);
@@ -4898,6 +4900,11 @@ void zbm_row_loop_w(struct zbm_compress_state *state, int *run_bmprot_io, int *r
                     soff = (best & 0xffu) + 8u;
                     sok = slit < 8u;
                 }
+                /* PROOF GUARD: a no-op, every scanned period is below pos.
+                 * soff is at most 263, so this is soff - 8 <= band. Testing
+                 * band keeps it live past the splat above and makes level 1
+                 * about 22% slower. */
+                sok &= soff <= pos;
                 sbm = zbm_mask_bitmap(zbm_diff_mask8(zbm_load_u64(src - (sok ? soff : 8u)) ^ needle), &k);
                 if(la) {
                     uint32_t snx = zbm_popcount8(zbm_mask_bitmap(zbm_diff_mask8(
@@ -4919,6 +4926,10 @@ void zbm_row_loop_w(struct zbm_compress_state *state, int *run_bmprot_io, int *r
              * and loses in the scorer. With the lookahead lanes the test is
              * permissive: the scorer prices the next block exactly. */
             found = la ? (int)wcost < 4 * c + 8 : (int)wcost < c;
+            /* No guard on wd: every lane costing under 64 is admissible
+             * (the veto sets cost bit 6 or 7), and found needs a cost under
+             * 40, so wd is in [8, band + 8]. harness/proofs/frama/row_loop.py
+             * proves this from the lane contracts. */
             p1 = found ? wd : per;
             if(found) ZBM_STAT(2);
             b1 = found ? (uint8_t)(minv >> 16) : b0;
@@ -4995,13 +5006,16 @@ void zbm_row_loop_w(struct zbm_compress_state *state, int *run_bmprot_io, int *r
                 memset(head, 0xff, sizeof(head));
                 for(li = 0; li < nlanes; ++li) {
                     uint32_t c = lanes[li] >> 24;
+                    /* PROOF GUARD: every link set, so every chain index is a lane. */
+                    next[li] = 0xff;
+                    /* A lane under cost 64 is admissible (row_loop.py's
+                     * lane_ok), so cost alone selects the candidates. */
                     if(c < 64u) {
                         if(head[c] == 0xff)
                             head[c] = (uint8_t)li;
                         else
                             next[tail[c]] = (uint8_t)li;
                         tail[c] = (uint8_t)li;
-                        next[li] = 0xff;
                     }
                 }
 
@@ -5022,7 +5036,8 @@ void zbm_row_loop_w(struct zbm_compress_state *state, int *run_bmprot_io, int *r
                             }
                             tab[h] = d;
                             out[n++] = d;
-                            if(c_max == 64) c_max = ci + 20;
+                            /* PROOF GUARD: believed a no-op, an admissible lane costs at most 44. */
+                            if(c_max == 64) c_max = ci + 20 < 64 ? ci + 20 : 64;
                         zbm_dup: ;
                         }
                     }
@@ -5205,7 +5220,94 @@ static long zbm_decide_chunk_row(struct zbm_compress_state *state, const uint8_t
     return zbm_literal_total(state->bitmaps, state->bmp_cnt);
 }
 
+/*
+ * CBMC contracts for the four chunk builders. Their bodies are proved by the
+ * Frama-C/WP targets under harness/proofs/frama; these restate those
+ * contracts so the CBMC proof of zbm_compress_single_chunk can replace the
+ * calls. The state is one zbm_state_begin allocation: the struct, then the
+ * DP or beam carve.
+ */
+#define ZBM_ROW_PARAMS_OK(rp) \
+    ((rp).hash_bits >= CRUSHLZBITMAP_MIN_ROW_HASH_BITS && (rp).hash_bits <= CRUSHLZBITMAP_MAX_ROW_HASH_BITS && \
+     ((rp).depth == 1 || (rp).depth == 2 || (rp).depth == 4 || (rp).depth == 8 || (rp).depth == 16) && \
+     (rp).depth * (1 << (rp).hash_bits) <= (ZBM_ROW_WAYS << CRUSHLZBITMAP_MAX_ROW_HASH_BITS) && \
+     (rp).dist_cache_size >= 0 && (rp).dist_cache_size <= 8 && \
+     (rp).accept_diff >= 0 && (rp).accept_diff <= 8 && \
+     (rp).scan_window >= 0 && (rp).scan_window <= CRUSHLZBITMAP_MAX_ROW_SCAN && (rp).scan_window % 16 == 0 && \
+     ((rp).lookahead == 0 || (rp).lookahead == 1) && \
+     ((rp).lookahead == 1 || ((rp).scan_window <= 32 && (rp).dist_cache_size <= 4)))
+#define ZBM_FAST_PARAMS_OK(fp) \
+    ((fp).hash_bits >= CRUSHLZBITMAP_MIN_FAST_HASH_BITS && (fp).hash_bits <= CRUSHLZBITMAP_MAX_FAST_HASH_BITS && \
+     (fp).skip_shift >= 0 && (fp).skip_shift <= CRUSHLZBITMAP_MAX_FAST_SKIP_SHIFT)
+#define ZBM_NO_CARVE(s) ((s)->row_tab2 == NULL && (s)->dp_cand == NULL && (s)->beam_trace == NULL)
+#define ZBM_CARVE(s)    ((uint8_t *)(s) + sizeof(struct zbm_compress_state))
+/* Offsets, for pointers that may not be in bounds when compared. */
+#define ZBM_OFF(p) __CPROVER_POINTER_OFFSET(p)
+#define ZBM_DP_CARVE_BYTES(s) \
+    (ZBM_ROW2_BYTES + 3 * (size_t)ZBM_MAX_BITMAP_COUNT * (size_t)(s)->dp_cand_stride + 2 * ZBM_DP_CAND_PAD)
+#define ZBM_DP_CARVE_OK(s) \
+    (ZBM_ROW_PARAMS_OK((s)->params.p.dp.row) && (s)->params.p.dp.row.lookahead == 1 && \
+     (s)->params.p.dp.max_candidates >= 1 && (s)->params.p.dp.max_candidates <= CRUSHLZBITMAP_MAX_DP_CANDS && \
+     (s)->params.p.dp.iterations >= 1 && (s)->params.p.dp.iterations <= CRUSHLZBITMAP_MAX_ITERATIONS && \
+     (s)->dp_cand_stride == (s)->params.p.dp.max_candidates && \
+     (uint8_t *)(s)->row_tab2 == ZBM_CARVE(s) && \
+     (uint8_t *)(s)->dp_cand == ZBM_CARVE(s) + ZBM_ROW2_BYTES && \
+     (s)->dp_parent == (uint8_t *)((s)->dp_cand + (size_t)ZBM_MAX_BITMAP_COUNT * (s)->dp_cand_stride + ZBM_DP_CAND_PAD) && \
+     __CPROVER_rw_ok(ZBM_CARVE(s), ZBM_DP_CARVE_BYTES(s)))
+#define ZBM_BEAM_CARVE_BYTES(s) \
+    (ZBM_ROW2_BYTES + sizeof(uint16_t) * ZBM_MAX_BITMAP_COUNT * (size_t)(s)->dp_cand_stride + \
+     sizeof(struct zbm_beam_trace) * ZBM_MAX_BITMAP_COUNT * (size_t)(s)->params.p.beam.beam_width + \
+     (sizeof(struct zbm_beam_seen) << ZBM_BEAM_SEEN_BITS))
+#define ZBM_BEAM_CARVE_OK(s) \
+    (ZBM_ROW_PARAMS_OK((s)->params.p.beam.row) && (s)->params.p.beam.row.lookahead == 1 && \
+     (s)->params.p.beam.max_candidates >= 1 && (s)->params.p.beam.max_candidates <= CRUSHLZBITMAP_MAX_DP_CANDS && \
+     (s)->params.p.beam.beam_width >= 1 && (s)->params.p.beam.beam_width <= CRUSHLZBITMAP_MAX_BEAM_WIDTH && \
+     (s)->dp_cand_stride == (s)->params.p.beam.max_candidates && \
+     (uint8_t *)(s)->row_tab2 == ZBM_CARVE(s) && \
+     (uint8_t *)(s)->dp_cand == ZBM_CARVE(s) + ZBM_ROW2_BYTES && \
+     (uint8_t *)(s)->beam_trace == (uint8_t *)((s)->dp_cand + (size_t)ZBM_MAX_BITMAP_COUNT * (s)->dp_cand_stride) && \
+     __CPROVER_same_object((s)->beam_seen, (s)->beam_trace) && \
+     ZBM_OFF((s)->beam_seen) == ZBM_OFF((s)->beam_trace) + \
+         sizeof(struct zbm_beam_trace) * ZBM_MAX_BITMAP_COUNT * (s)->params.p.beam.beam_width && \
+     __CPROVER_rw_ok(ZBM_CARVE(s), ZBM_BEAM_CARVE_BYTES(s)))
+/* One chunk as zbm_compress_single_chunk hands it over. */
+#define ZBM_CHUNK_OK(s) \
+    (__CPROVER_rw_ok((s), sizeof(struct zbm_compress_state)) && (s)->dp_recording == 0 && \
+     (s)->read == 0 && (s)->written == sizeof(struct zbm_chunk_hdr) && \
+     (s)->decmp_len >= 1 && (s)->decmp_len <= CRUSHLZBITMAP_CHUNK_SIZE && \
+     __CPROVER_same_object((s)->dest, (s)->dest_end) && (s)->dest_end == (s)->dest + (s)->decmp_len && \
+     __CPROVER_w_ok((s)->dest - sizeof(struct zbm_chunk_hdr), (s)->decmp_len + sizeof(struct zbm_chunk_hdr)) && \
+     __CPROVER_same_object((s)->src, (s)->buf_base) && (s)->src == (s)->buf_base + (s)->preread && \
+     (s)->src_end == (s)->src + (s)->decmp_len && \
+     (s)->preread + (s)->decmp_len <= (s)->buf_len && (s)->buf_len <= CRUSHLZBITMAP_MAX_SRC_SIZE && \
+     __CPROVER_r_ok((s)->buf_base, (s)->buf_len) && ((s)->preread == 0 || (s)->preread >= 8) && \
+     !__CPROVER_same_object((s), (s)->dest) && !__CPROVER_same_object((s), (s)->buf_base) && \
+     !__CPROVER_same_object((s)->dest, (s)->buf_base))
+/* The bytes [first, last] of the state, both fields included. */
+#define ZBM_SLICE(s, first, last) \
+    __CPROVER_object_upto((uint8_t *)&(s)->first, (size_t)((uint8_t *)(&(s)->last + 1) - (uint8_t *)&(s)->first))
+/* row_chunk.SCRATCH in harness/proofs/frama/row_common.py. */
+#define ZBM_BUILDER_SCRATCH(s) \
+    (s)->src, (s)->read, (s)->written, (s)->dest, (s)->dest_end, (s)->period, \
+    ZBM_SLICE(s, bitmaps, meta_scratch), ZBM_SLICE(s, index_pos, row_ways), (s)->row_sh2, \
+    ZBM_SLICE(s, dp_ncand, dp_lists_ready), (s)->dp_nblocks
+#define ZBM_BUILDER_OUT(s) \
+    __CPROVER_object_upto((s)->dest - sizeof(struct zbm_chunk_hdr), (s)->decmp_len + sizeof(struct zbm_chunk_hdr))
+#define ZBM_BUILDER_ENSURES(s) \
+    ZBM_ENSURES(__CPROVER_return_value == 0 || __CPROVER_return_value == ZBM_CANT_COMPRESS || \
+                (__CPROVER_return_value == ZBM_INVAL && (s)->params.strategy == CRUSHLZBITMAP_STRATEGY_BEAM)) \
+    ZBM_ENSURES((s)->dest_end == ZBM_OLD((s)->dest_end) && __CPROVER_same_object((s)->dest, ZBM_OLD((s)->dest)) && \
+                ZBM_OFF((s)->dest) >= ZBM_OFF(ZBM_OLD((s)->dest)) && ZBM_OFF((s)->dest) <= ZBM_OFF((s)->dest_end) && \
+                (s)->written >= ZBM_OLD((s)->written) && \
+                (size_t)(ZBM_OFF((s)->dest) - ZBM_OFF(ZBM_OLD((s)->dest))) == (s)->written - ZBM_OLD((s)->written)) \
+    ZBM_ENSURES((s)->read <= (s)->decmp_len && (s)->src == ZBM_OLD((s)->src) + (s)->read && (s)->dp_recording == 0) \
+    ZBM_ENSURES(__CPROVER_return_value == 0 ==> (s)->read == (s)->decmp_len)
+
 static int zbm_build_compressed_chunk_row(struct zbm_compress_state *state)
+ZBM_REQUIRES(ZBM_CHUNK_OK(state) && state->params.strategy == CRUSHLZBITMAP_STRATEGY_ROW &&
+             ZBM_ROW_PARAMS_OK(state->params.p.row) && ZBM_NO_CARVE(state))
+ZBM_ASSIGNS(ZBM_BUILDER_SCRATCH(state), ZBM_BUILDER_OUT(state))
+ZBM_BUILDER_ENSURES(state)
 {
     struct zbm_cmp_chunk_hdr *hdr = NULL;
     const uint8_t *chunk_src;
@@ -5701,8 +5803,9 @@ static void zbm_fast_tail_block(struct zbm_compress_state *state, uint8_t **litp
  * top keys overwrite it, lowest slot last so it wins as
  * zbm_build_bmap_num_table() has it; the area-2 bytes are then packed with
  * the literal packer's shuffle rows. Stores run up to 8 bytes past the area.
+ * Returns NULL if a store would reach @d2_end.
  */
-static uint8_t *zbm_fast_nums_meta2(struct zbm_compress_state *state, uint8_t *d2)
+static uint8_t *zbm_fast_nums_meta2(struct zbm_compress_state *state, uint8_t *d2, const uint8_t *d2_end)
 {
     const struct zbm_bmap *bmaps = state->bitmaps;
     const uint8_t *tbl = state->bmap_num_tbl;
@@ -5725,9 +5828,15 @@ static uint8_t *zbm_fast_nums_meta2(struct zbm_compress_state *state, uint8_t *d
             uint8x8_t n8, m;
             uint32_t mask;
 
+            /* PROOF GUARD: believed unnecessary, the caller reserves area 2
+             * from the use counts, which count these blocks exactly. */
+            if(d2_end - d2 < 8)
+                return NULL;
+
             for(t = ZBM_BITMAP_COUNT - 1; t >= 0; --t)
                 n = vbslq_u16(vceqq_u16(k, top[t]), vdupq_n_u16((uint16_t)(t + ZBM_BITMAP_BASE)), n);
-            n8 = vmovn_u16(n);
+            /* PROOF GUARD: believed a no-op, every number is at most 14. */
+            n8 = vmin_u8(vmovn_u16(n), vdup_n_u8(ZBM_BITMAP_BASE + ZBM_BITMAP_COUNT - 1));
             vst1_u8(nums + i, n8);
             m = vclt_u8(n8, vdup_n_u8(ZBM_BITMAP_BASE));
             mask = vaddv_u8(vand_u8(m, bits));
@@ -5748,9 +5857,14 @@ static uint8_t *zbm_fast_nums_meta2(struct zbm_compress_state *state, uint8_t *d
             __m128i n8, b8;
             uint32_t mask;
 
+            /* PROOF GUARD: as on the NEON branch. */
+            if(d2_end - d2 < 8)
+                return NULL;
+
             for(t = ZBM_BITMAP_COUNT - 1; t >= 0; --t)
                 n = _mm_blendv_epi8(n, _mm_set1_epi16((short)(t + ZBM_BITMAP_BASE)), _mm_cmpeq_epi16(k, top[t]));
-            n8 = _mm_packus_epi16(n, n);
+            /* PROOF GUARD: as on the NEON branch. */
+            n8 = _mm_min_epu8(_mm_packus_epi16(n, n), _mm_set1_epi8(ZBM_BITMAP_BASE + ZBM_BITMAP_COUNT - 1));
             _mm_storel_epi64((__m128i *)(void *)(nums + i), n8);
             mask = (uint32_t)_mm_movemask_epi8(_mm_cmplt_epi8(n8, _mm_set1_epi8(ZBM_BITMAP_BASE))) & 0xffu;
             b8 = _mm_packus_epi16(_mm_and_si128(k, lo), _mm_and_si128(k, lo));
@@ -5764,6 +5878,9 @@ static uint8_t *zbm_fast_nums_meta2(struct zbm_compress_state *state, uint8_t *d
     for(; i < cnt; ++i) {
         unsigned num = tbl[zbm_bmkey(&bmaps[i])];
 
+        /* PROOF GUARD: as above. */
+        if(d2_end - d2 < 1)
+            return NULL;
         nums[i] = (uint8_t)num;
         d2[0] = bmaps[i].bitmap;
         d2 += num < ZBM_BITMAP_BASE;
@@ -5798,7 +5915,9 @@ static int zbm_build_metadata_fast(struct zbm_compress_state *state, struct zbm_
     hdr->meta_off_1 = zbm_u32_to_u24(state->written);
     memcpy(d0, m1, len1);
     hdr->meta_off_2 = zbm_u32_to_u24(state->written + (uint32_t)len1);
-    d2 = zbm_fast_nums_meta2(state, d0 + len1);
+    d2 = zbm_fast_nums_meta2(state, d0 + len1, state->dest_end);
+    if(!d2)
+        return ZBM_CANT_COMPRESS;
     state->written += (uint32_t)(d2 - d0);
     state->dest = d2;
 
@@ -5868,6 +5987,10 @@ ZBM_ENSURES(state->row_ways == 1 && state->row_epoch >= 1 && state->row_epoch < 
 }
 
 static int zbm_build_compressed_chunk_fast(struct zbm_compress_state *state)
+ZBM_REQUIRES(ZBM_CHUNK_OK(state) && state->params.strategy == CRUSHLZBITMAP_STRATEGY_FAST &&
+             ZBM_FAST_PARAMS_OK(state->params.p.fast) && ZBM_NO_CARVE(state))
+ZBM_ASSIGNS(ZBM_BUILDER_SCRATCH(state), ZBM_BUILDER_OUT(state))
+ZBM_BUILDER_ENSURES(state)
 {
     struct zbm_cmp_chunk_hdr *hdr = NULL;
     const uint8_t *chunk_src;
@@ -5934,11 +6057,15 @@ static int zbm_build_compressed_chunk_fast(struct zbm_compress_state *state)
 /* Bytes the DP's per-block tables take at this max_candidates. The scratch
  * carve in zbm_state_begin must walk the same two regions in the same order,
  * and crushlzbitmap_scratch_size must add exactly this. */
+/* PROOF GUARD: the recurrence loads a row's candidates 8, 16 or 32 at a
+ * time, past the last row when the stride is below 4. */
+#define ZBM_DP_CAND_PAD 32
+
 static size_t zbm_dp_tables_bytes(int max_candidates)
 {
     size_t n = (size_t)max_candidates;
-    return sizeof(uint16_t) * ZBM_MAX_BITMAP_COUNT * n     /* dp_cand */
-         + sizeof(uint8_t)  * ZBM_MAX_BITMAP_COUNT * n;    /* dp_parent */
+    return sizeof(uint16_t) * (ZBM_MAX_BITMAP_COUNT * n + ZBM_DP_CAND_PAD)  /* dp_cand */
+         + sizeof(uint8_t)  * ZBM_MAX_BITMAP_COUNT * n;                     /* dp_parent */
 }
 
 #define ZBM_DP_FROM_MIN  0xff  /* dp_parent sentinel: jumped from the previous row's best */
@@ -6276,7 +6403,10 @@ static long zbm_decide_chunk_dp(struct zbm_compress_state *state, const uint8_t 
             int parent = ZBM_DP_PARENT(state, i)[bk];
 
             state->dp_chosen[i] = ZBM_DP_CAND(state, i)[bk];
-            bk = (parent == ZBM_DP_FROM_MIN) ? state->dp_argmin_row[i] : parent;
+            /* PROOF GUARD: the stay lookup trusts the lists to hold no
+             * repeats; a parent past the previous row's list is not followed. */
+            bk = (parent == ZBM_DP_FROM_MIN || parent >= state->dp_ncand[i - 1])
+               ? state->dp_argmin_row[i] : parent;
         }
         state->dp_chosen[first] = ZBM_DP_CAND(state, first)[bk];
     }
@@ -6388,7 +6518,8 @@ static void zbm_sort_u64(uint64_t *a, int n)
     int stack[64], sp = 0, lo = 0, hi = n - 1, i, j;
 
     for(;;) {
-        while(hi - lo > 16) {
+        /* PROOF GUARD: the stack's bound; the insertion pass sorts what is left. */
+        while(hi - lo > 16 && sp <= 60) {
             zbm_partition_u64(a, lo, hi, &i, &j);
             /* The larger side waits on the stack; the smaller is next. */
             if(j - lo > hi - i) {
@@ -6593,6 +6724,10 @@ static long zbm_decide_chunk_beam(struct zbm_compress_state *state, const uint8_
 }
 
 static int zbm_build_compressed_chunk_dp(struct zbm_compress_state *state)
+ZBM_REQUIRES(ZBM_CHUNK_OK(state) && state->params.strategy == CRUSHLZBITMAP_STRATEGY_DP && ZBM_DP_CARVE_OK(state))
+ZBM_ASSIGNS(ZBM_BUILDER_SCRATCH(state), ZBM_BUILDER_OUT(state),
+            __CPROVER_object_upto(ZBM_CARVE(state), ZBM_DP_CARVE_BYTES(state)))
+ZBM_BUILDER_ENSURES(state)
 {
     struct zbm_cmp_chunk_hdr *hdr = NULL;
     const uint8_t *chunk_src;
@@ -6645,6 +6780,10 @@ static int zbm_build_compressed_chunk_dp(struct zbm_compress_state *state)
 }
 
 static int zbm_build_compressed_chunk_beam(struct zbm_compress_state *state)
+ZBM_REQUIRES(ZBM_CHUNK_OK(state) && state->params.strategy == CRUSHLZBITMAP_STRATEGY_BEAM && ZBM_BEAM_CARVE_OK(state))
+ZBM_ASSIGNS(ZBM_BUILDER_SCRATCH(state), ZBM_BUILDER_OUT(state),
+            __CPROVER_object_upto(ZBM_CARVE(state), ZBM_BEAM_CARVE_BYTES(state)))
+ZBM_BUILDER_ENSURES(state)
 {
     struct zbm_cmp_chunk_hdr *hdr;
     struct zbm_bitmap_snapshot candidate;
@@ -6698,19 +6837,38 @@ static int zbm_build_compressed_chunk_beam(struct zbm_compress_state *state)
     return err;
 }
 
+/* The builder zbm_builder_for picks, with the state it needs. */
+#define ZBM_BUILDER_OK(s, b) \
+    ((s)->params.strategy == CRUSHLZBITMAP_STRATEGY_ROW ? \
+         (b) == zbm_build_compressed_chunk_row && ZBM_ROW_PARAMS_OK((s)->params.p.row) && ZBM_NO_CARVE(s) : \
+     (s)->params.strategy == CRUSHLZBITMAP_STRATEGY_FAST ? \
+         (b) == zbm_build_compressed_chunk_fast && ZBM_FAST_PARAMS_OK((s)->params.p.fast) && ZBM_NO_CARVE(s) : \
+     (s)->params.strategy == CRUSHLZBITMAP_STRATEGY_DP ? \
+         (b) == zbm_build_compressed_chunk_dp && ZBM_DP_CARVE_OK(s) : \
+     (s)->params.strategy == CRUSHLZBITMAP_STRATEGY_BEAM && \
+         (b) == zbm_build_compressed_chunk_beam && ZBM_BEAM_CARVE_OK(s))
+
 static int zbm_compress_single_chunk(struct zbm_compress_state *state, int (*build_chunk)(struct zbm_compress_state *))
-ZBM_REQUIRES(__CPROVER_rw_ok(state, sizeof(*state)))
-ZBM_REQUIRES(state->src_left <= CRUSHLZBITMAP_MAX_SRC_SIZE)
+ZBM_REQUIRES(__CPROVER_rw_ok(state, sizeof(*state)) && state->dp_recording == 0)
+ZBM_REQUIRES(ZBM_BUILDER_OK(state, build_chunk))
+ZBM_REQUIRES(__CPROVER_same_object(state->src, state->buf_base) && state->src == state->buf_base + state->preread &&
+             state->preread + state->src_left == state->buf_len && __CPROVER_r_ok(state->buf_base, state->buf_len))
+ZBM_REQUIRES(state->src_left == 0 || state->preread % CRUSHLZBITMAP_CHUNK_SIZE == 0)
+ZBM_REQUIRES(state->buf_len <= CRUSHLZBITMAP_MAX_SRC_SIZE)
 ZBM_REQUIRES(state->dest_left <= ((size_t)1 << 48))
 ZBM_REQUIRES(__CPROVER_r_ok(state->src, MIN(state->src_left, (size_t)CRUSHLZBITMAP_CHUNK_SIZE)))
 ZBM_REQUIRES(__CPROVER_w_ok(state->dest, state->dest_left))
 ZBM_REQUIRES(!__CPROVER_same_object(state, state->src) &&
              !__CPROVER_same_object(state, state->dest) &&
              !__CPROVER_same_object(state->src, state->dest))
-ZBM_ASSIGNS(state->read, state->written, state->decmp_len,
-            state->src_end, state->dest_end, state->dest, state->src;
-            state->dest_left > 0: __CPROVER_object_upto(state->dest, state->dest_left))
+ZBM_ASSIGNS(state->decmp_len, state->src_end, ZBM_BUILDER_SCRATCH(state);
+            state->dest_left > 0: __CPROVER_object_upto(state->dest, state->dest_left);
+            state->params.strategy == CRUSHLZBITMAP_STRATEGY_DP:
+                __CPROVER_object_upto(ZBM_CARVE(state), ZBM_DP_CARVE_BYTES(state));
+            state->params.strategy == CRUSHLZBITMAP_STRATEGY_BEAM:
+                __CPROVER_object_upto(ZBM_CARVE(state), ZBM_BEAM_CARVE_BYTES(state)))
 ZBM_ENSURES(__CPROVER_return_value == 0 || __CPROVER_return_value == ZBM_RANGE || __CPROVER_return_value < 0)
+ZBM_ENSURES(state->dp_recording == 0)
 ZBM_ENSURES(__CPROVER_return_value == 0 ==>
             (state->decmp_len == MIN(ZBM_OLD(state->src_left), (size_t)CRUSHLZBITMAP_CHUNK_SIZE) &&
              state->read == state->decmp_len &&
@@ -6742,7 +6900,8 @@ ZBM_ENSURES(__CPROVER_return_value == ZBM_RANGE ==>
     state->dest += sizeof(*decmp_hdr);
     state->written += sizeof(*decmp_hdr);
 
-    err = build_chunk(state);
+    /* PROOF GUARD: an empty chunk is stored raw anyway; the builders never see one. */
+    err = state->decmp_len ? build_chunk(state) : ZBM_CANT_COMPRESS;
     if(!err && state->written >= max_chunk_sz)
         /*
          * A compressed chunk that only ties the uncompressed size would
@@ -7058,7 +7217,7 @@ static struct zbm_compress_state *zbm_state_begin(void *scratch,
         size_t n = (size_t)params->p.dp.max_candidates;
         state->dp_cand_stride = params->p.dp.max_candidates;
         state->dp_cand = (uint16_t *)p;
-        p += sizeof(uint16_t) * ZBM_MAX_BITMAP_COUNT * n;
+        p += sizeof(uint16_t) * (ZBM_MAX_BITMAP_COUNT * n + ZBM_DP_CAND_PAD);
         state->dp_parent = p;
     }
     if(params->strategy == CRUSHLZBITMAP_STRATEGY_BEAM) {
@@ -7186,13 +7345,18 @@ static int zbm_compress_generic(void *scratch, size_t scratch_size, void *dest, 
         goto fail;
 
     do
-        ZBM_LOOP_ASSIGNS(err, state->src, state->dest, state->src_left, state->dest_left,
-                         state->preread, state->prewritten, state->read, state->written,
-                         state->decmp_len, state->src_end, state->dest_end;
-                         dest != NULL && dest_size > 0: __CPROVER_object_upto(dest, dest_size))
+        ZBM_LOOP_ASSIGNS(err, state->src_left, state->dest_left, state->preread, state->prewritten,
+                         state->decmp_len, state->src_end, ZBM_BUILDER_SCRATCH(state);
+                         dest != NULL && dest_size > 0: __CPROVER_object_upto(dest, dest_size);
+                         state->params.strategy == CRUSHLZBITMAP_STRATEGY_DP:
+                             __CPROVER_object_upto(ZBM_CARVE(state), ZBM_DP_CARVE_BYTES(state));
+                         state->params.strategy == CRUSHLZBITMAP_STRATEGY_BEAM:
+                             __CPROVER_object_upto(ZBM_CARVE(state), ZBM_BEAM_CARVE_BYTES(state)))
         ZBM_LOOP_INVARIANT(state->src_left <= src_size)
         ZBM_LOOP_INVARIANT(state->preread + state->src_left == src_size)
         ZBM_LOOP_INVARIANT(state->src == (const uint8_t *)src + state->preread)
+        ZBM_LOOP_INVARIANT(state->src_left == 0 || state->preread % CRUSHLZBITMAP_CHUNK_SIZE == 0)
+        ZBM_LOOP_INVARIANT(state->dp_recording == 0)
         ZBM_LOOP_INVARIANT(state->prewritten <= dest_size)
         ZBM_LOOP_INVARIANT(state->dest_left == dest_size - state->prewritten)
         ZBM_LOOP_INVARIANT(dest == NULL ? state->dest == NULL :

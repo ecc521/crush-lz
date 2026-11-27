@@ -41,27 +41,19 @@ LZVN_INLINE unsigned char *lzvn_copy64(unsigned char *restrict dst,
 LZVN_REQUIRES(nbytes <= PROOF_MAX_OBJECT - 8)
 LZVN_REQUIRES(__CPROVER_r_ok(src, nbytes + 7))
 LZVN_REQUIRES(__CPROVER_w_ok(dst, nbytes + 7))
-LZVN_REQUIRES(!__CPROVER_same_object(src, dst))
+LZVN_REQUIRES(LZVN_PROOF_RANGES_DISJOINT(src, nbytes + 7, dst, nbytes + 7))
 LZVN_ASSIGNS(__CPROVER_object_upto(dst, nbytes + 7))
 LZVN_ENSURES(__CPROVER_return_value == dst + nbytes)
 #endif
 {
-#if defined(LZVN_PROOF) && defined(LZVN_FAST_COPY)
-  __CPROVER_assert(__CPROVER_r_ok(src, nbytes + 7), "copy64 src read");
-  __CPROVER_assert(__CPROVER_w_ok(dst, nbytes + 7), "copy64 dst write");
-  return dst + nbytes;
-#else
   for (size_t i = 0; i < nbytes; i += 8)
 #ifdef LZVN_PROOF
     LZVN_LOOP_ASSIGNS(i, __CPROVER_object_upto(dst, nbytes + 7))
     LZVN_LOOP_INVARIANT(i <= nbytes + 7 && i % 8 == 0)
     LZVN_LOOP_DECREASES(nbytes + 7 - i)
-    memcpy(dst + i, src + i, 8);
-#else
+#endif
     store8(dst + i, load8(src + i));
-#endif
   return dst + nbytes;
-#endif
 }
 
 /*! Copy exactly nbytes; unlike lzvn_copy64, never reads or writes past
@@ -73,7 +65,7 @@ LZVN_INLINE unsigned char *lzvn_copy8(unsigned char *restrict dst,
 #ifdef LZVN_PROOF
 LZVN_REQUIRES(__CPROVER_r_ok(src, nbytes))
 LZVN_REQUIRES(__CPROVER_w_ok(dst, nbytes))
-LZVN_REQUIRES(!__CPROVER_same_object(src, dst))
+LZVN_REQUIRES(LZVN_PROOF_RANGES_DISJOINT(src, nbytes, dst, nbytes))
 LZVN_ASSIGNS(__CPROVER_object_upto(dst, nbytes))
 LZVN_ENSURES(__CPROVER_return_value == dst + nbytes)
 #endif
@@ -82,10 +74,6 @@ LZVN_ENSURES(__CPROVER_return_value == dst + nbytes)
   /* Full-range copy summary for emitter composition. The actual scalar
    * copy loops are verified separately by lzvn_copy8, without this flag. */
   memcpy(dst, src, nbytes);
-  return dst + nbytes;
-#elif defined(LZVN_PROOF) && defined(LZVN_FAST_COPY)
-  __CPROVER_assert(__CPROVER_r_ok(src, nbytes), "copy8 src read");
-  __CPROVER_assert(__CPROVER_w_ok(dst, nbytes), "copy8 dst write");
   return dst + nbytes;
 #else
   size_t i = 0;
@@ -99,10 +87,8 @@ LZVN_ENSURES(__CPROVER_return_value == dst + nbytes)
     LZVN_LOOP_ASSIGNS(i, __CPROVER_object_upto(dst, nbytes))
     LZVN_LOOP_INVARIANT(i <= nbytes)
     LZVN_LOOP_DECREASES(nbytes - i)
-    memcpy(dst + i, src + i, 8);
-#else
-    store8(dst + i, load8(src + i));
 #endif
+    store8(dst + i, load8(src + i));
   for (; i < nbytes; i++)
 #ifdef LZVN_PROOF
     LZVN_LOOP_ASSIGNS(i, __CPROVER_object_upto(dst, nbytes))
@@ -124,7 +110,7 @@ LZVN_REQUIRES(__CPROVER_same_object(q, q1))
 LZVN_REQUIRES(LZVN_OFFSET(q) <= LZVN_OFFSET(q1))
 LZVN_REQUIRES(__CPROVER_w_ok(q, (size_t)(LZVN_OFFSET(q1) - LZVN_OFFSET(q))))
 LZVN_REQUIRES(__CPROVER_r_ok(p, L))
-LZVN_REQUIRES(!__CPROVER_same_object(p, q))
+LZVN_REQUIRES(LZVN_PROOF_RANGES_DISJOINT(p, L, q, (size_t)(LZVN_OFFSET(q1) - LZVN_OFFSET(q))))
 LZVN_ASSIGNS(__CPROVER_object_upto(q, (size_t)(LZVN_OFFSET(q1) - LZVN_OFFSET(q))))
 LZVN_ENSURES(__CPROVER_return_value == q1 ||
              (__CPROVER_same_object(__CPROVER_return_value, q1) &&
@@ -133,27 +119,18 @@ LZVN_ENSURES(__CPROVER_return_value == q1 ||
 #endif
 {
   size_t x;
-#ifdef LZVN_EXACT_EMIT
-  unsigned char *const output_base=q;
-  const unsigned char *const source_base=p;
-  const size_t original_length=L;
-#endif
   while (L > 15)
 #ifdef LZVN_EXACT_EMIT
-    LZVN_LOOP_ASSIGNS(L,x,q,p,__CPROVER_object_upto(output_base,(size_t)(q1-output_base)))
-    LZVN_LOOP_INVARIANT(L<=original_length)
-    LZVN_LOOP_INVARIANT(p==source_base+(original_length-L))
-    LZVN_LOOP_INVARIANT(__CPROVER_same_object(q,output_base))
-    LZVN_LOOP_INVARIANT(LZVN_OFFSET(q)>=LZVN_OFFSET(output_base) && LZVN_OFFSET(q)<=LZVN_OFFSET(q1))
+    LZVN_LOOP_ASSIGNS(L,x,q,p,__CPROVER_object_upto(q,(size_t)(q1-q)))
+    LZVN_LOOP_INVARIANT(L<=LZVN_LOOP_ENTRY(L))
+    LZVN_LOOP_INVARIANT(p==LZVN_LOOP_ENTRY(p)+(LZVN_LOOP_ENTRY(L)-L))
+    LZVN_LOOP_INVARIANT(__CPROVER_same_object(q,LZVN_LOOP_ENTRY(q)))
+    LZVN_LOOP_INVARIANT(LZVN_OFFSET(q)>=LZVN_OFFSET(LZVN_LOOP_ENTRY(q)) && LZVN_OFFSET(q)<=LZVN_OFFSET(q1))
     LZVN_LOOP_DECREASES(L)
 #endif
   {
     x = L < 271 ? L : 271;
-#if defined(LZVN_PROOF) && !defined(LZVN_EXACT_EMIT)
-    if ((size_t)(LZVN_OFFSET(q1) - LZVN_OFFSET(q)) < x + 10)
-#else
     if ((size_t)(q1 - q) <= x + 10)
-#endif
       goto OUT_FULL;
     store2(q, 0xE0 + ((x - 16) << 8));
     q += 2;
@@ -162,11 +139,7 @@ LZVN_ENSURES(__CPROVER_return_value == q1 ||
     p += x;
   }
   if (L > 0) {
-#if defined(LZVN_PROOF) && !defined(LZVN_EXACT_EMIT)
-    if ((size_t)(LZVN_OFFSET(q1) - LZVN_OFFSET(q)) < L + 10)
-#else
     if ((size_t)(q1 - q) <= L + 10)
-#endif
       goto OUT_FULL;
     LZVN_EMIT_BYTE(q, 0xE0 + L); // 1110LLLL
     q = lzvn_copy8(q, p, L);
@@ -222,8 +195,18 @@ static inline int32_t lzvn_literal_prefix_cost(int32_t L, int32_t *tail_out) {
 
 /*! Bytes for a match op with embedded tail L (0-3), length M (>=3),
  * distance D and previous distance D_prev (0 if none). */
+#if defined(LZVN_OPTIMAL_PROOF)
+static __attribute__((noinline)) int32_t lzvn_match_op_cost(int32_t L, int32_t M, int32_t D,
+                                                            int32_t D_prev)
+LZVN_REQUIRES(0 <= L && L <= 3)
+LZVN_REQUIRES(LZVN_ZOPT_MIN_REPEAT_MATCH_LEN <= M && M <= LZVN_ZOPT_BLOCK_SIZE)
+LZVN_ASSIGNS()
+LZVN_ENSURES(1 <= __CPROVER_return_value && __CPROVER_return_value <= 8 * M)
+#else
 static inline int32_t lzvn_match_op_cost(int32_t L, int32_t M, int32_t D,
-                                         int32_t D_prev) {
+                                         int32_t D_prev)
+#endif
+{
   if (M <= 4) return (D == D_prev ? 1 : ((D < 1536) ? 2 : 3)) + L;
   if (__builtin_expect(D == D_prev, 0)) {
     int32_t inline_cap = 10 - 2 * L;
@@ -268,7 +251,8 @@ static inline int32_t lzvn_match_op_cost(int32_t L, int32_t M, int32_t D,
   return cost;
 }
 
-/*! Emit (L,M,D), M>=3. Reads at most L+4 bytes from p. Returns q1 if output
+/*! Emit (L,M,D), M>=3, or M==2 for D==D_prev when no 1..3 literals reach the match opcode.
+ * Reads at most L+4 bytes from p. Returns q1 if output
  * is full, in which case the output is partially invalid. */
 LZVN_INLINE unsigned char *emit(const unsigned char *p, unsigned char *q,
                                 unsigned char *q1, size_t L, size_t M,
@@ -279,8 +263,8 @@ LZVN_REQUIRES(LZVN_OFFSET(q) <= LZVN_OFFSET(q1))
 LZVN_REQUIRES(__CPROVER_w_ok(q, (size_t)(LZVN_OFFSET(q1) - LZVN_OFFSET(q))))
 LZVN_REQUIRES(L <= PROOF_MAX_OBJECT - 8)
 LZVN_REQUIRES(__CPROVER_r_ok(p, L + 8))
-LZVN_REQUIRES(!__CPROVER_same_object(p, q))
-LZVN_REQUIRES(M >= 3)
+LZVN_REQUIRES(LZVN_PROOF_RANGES_DISJOINT(p, L + 8, q, (size_t)(LZVN_OFFSET(q1) - LZVN_OFFSET(q))))
+LZVN_REQUIRES(M >= 3 || (M == 2 && D == D_prev && (L % 271 == 0 || L % 271 > 3)))
 LZVN_REQUIRES(D >= 1 && D <= LZVN_ENCODE_MAX_DISTANCE)
 LZVN_ASSIGNS(__CPROVER_object_upto(q, (size_t)(LZVN_OFFSET(q1) - LZVN_OFFSET(q))))
 LZVN_ENSURES(__CPROVER_return_value == q1 ||
@@ -292,11 +276,7 @@ LZVN_ENSURES(__CPROVER_return_value == q1 ||
   size_t x;
   while (L > 15) {
     x = L < 271 ? L : 271;
-#if defined(LZVN_PROOF) && !defined(LZVN_EXACT_EMIT)
-    if ((size_t)(LZVN_OFFSET(q1) - LZVN_OFFSET(q)) < x + 10)
-#else
     if ((size_t)(q1 - q) <= x + 10)
-#endif
       goto OUT_FULL;
     store2(q, 0xE0 + ((x - 16) << 8));
     q += 2;
@@ -305,11 +285,7 @@ LZVN_ENSURES(__CPROVER_return_value == q1 ||
     p += x;
   }
   if (L > 3) {
-#if defined(LZVN_PROOF) && !defined(LZVN_EXACT_EMIT)
-    if ((size_t)(LZVN_OFFSET(q1) - LZVN_OFFSET(q)) < L + 10)
-#else
     if ((size_t)(q1 - q) <= L + 10)
-#endif
       goto OUT_FULL;
     LZVN_EMIT_BYTE(q, 0xE0 + L); // 1110LLLL
     q = lzvn_copy64(q, p, L);
@@ -322,11 +298,7 @@ LZVN_ENSURES(__CPROVER_return_value == q1 ||
 
   uint32_t literal = load4(p);
 
-#if defined(LZVN_PROOF) && !defined(LZVN_EXACT_EMIT)
-  if ((size_t)(LZVN_OFFSET(q1) - LZVN_OFFSET(q)) < 8)
-#else
   if ((size_t)(q1 - q) <= 8)
-#endif
     goto OUT_FULL;
 
   if (D == D_prev) {
@@ -362,11 +334,7 @@ LZVN_ENSURES(__CPROVER_return_value == q1 ||
   }
 
   while (M > 15) {
-#if defined(LZVN_PROOF) && !defined(LZVN_EXACT_EMIT)
-    if ((size_t)(LZVN_OFFSET(q1) - LZVN_OFFSET(q)) < 2)
-#else
     if ((size_t)(q1 - q) <= 2)
-#endif
       goto OUT_FULL;
     x = M < 271 ? M : 271;
     store2(q, 0xf0 + ((x - 16) << 8));
@@ -374,11 +342,7 @@ LZVN_ENSURES(__CPROVER_return_value == q1 ||
     M -= x;
   }
   if (M > 0) {
-#if defined(LZVN_PROOF) && !defined(LZVN_EXACT_EMIT)
-    if ((size_t)(LZVN_OFFSET(q1) - LZVN_OFFSET(q)) < 1)
-#else
     if ((size_t)(q1 - q) <= 1)
-#endif
       goto OUT_FULL;
     LZVN_EMIT_BYTE(q, 0xF0 + M); // M = 0..15
   }
@@ -642,11 +606,7 @@ LZVN_ENSURES(LZVN_OFFSET(state->dst) == LZVN_OFFSET(LZVN_OLD(state->dst)) + (siz
 LZVN_ENSURES(__CPROVER_w_ok(state->dst, (size_t)(LZVN_OFFSET(state->dst_end) - LZVN_OFFSET(state->dst))))
 #endif
 {
-#if defined(LZVN_PROOF) && !defined(LZVN_EXACT_EMIT)
-  if ((size_t)(LZVN_OFFSET(state->dst_end) - LZVN_OFFSET(state->dst)) < 8)
-#else
   if ((size_t)(state->dst_end - state->dst) < 8)
-#endif
     return 0; // FULL
 
   store8(state->dst, 0x06); // end-of-stream command
@@ -967,11 +927,6 @@ LZVN_ENSURES(state->src_literal >= LZVN_OLD(state->src_literal) &&
              state->src_literal <= state->src_end)
 #endif
 {
-#if defined(LZVN_PROOF) && !defined(LZVN_NATIVE_GREEDY_DISPATCH)
-  // The width-specialised instances are this body with a literal width.
-  lzvn_encode_greedy_wide_hw(state, hash_bits, hash_width, hist_pos, hist_value, hist_cursor);
-  return;
-#endif
   switch (hash_width) {
   case 1:  lzvn_encode_greedy_wide_hw1(state, hash_bits, hist_pos, hist_value, hist_cursor); return;
   case 2:  lzvn_encode_greedy_wide_hw2(state, hash_bits, hist_pos, hist_value, hist_cursor); return;
@@ -1030,9 +985,14 @@ LZVN_REQUIRES(long_table == 0 || long_table == 1)
 LZVN_REQUIRES(lazy == 0 || lazy == 1)
 LZVN_REQUIRES(__CPROVER_rw_ok(table, ((size_t)1 << hash_bits) * sizeof *table))
 LZVN_REQUIRES(!long_table || (ltable != NULL && __CPROVER_rw_ok(ltable, ((size_t)1 << hash_bits) * sizeof *ltable)))
+LZVN_REQUIRES(LZVN_PROOF_RANGES_DISJOINT(dst, dst_size, table, ((size_t)1 << hash_bits) * sizeof *table))
+LZVN_REQUIRES(!long_table || LZVN_PROOF_RANGES_DISJOINT(dst, dst_size, ltable, ((size_t)1 << hash_bits) * sizeof *ltable))
+LZVN_REQUIRES(!long_table || LZVN_PROOF_RANGES_DISJOINT(table, ((size_t)1 << hash_bits) * sizeof *table,
+                                                         ltable, ((size_t)1 << hash_bits) * sizeof *ltable))
+LZVN_REQUIRES(!__CPROVER_same_object(src, table) && (!long_table || !__CPROVER_same_object(src, ltable)))
 LZVN_ASSIGNS(__CPROVER_object_upto(dst, dst_size),
-             __CPROVER_object_whole(table))
-LZVN_ASSIGNS(long_table != 0 && ltable != NULL: __CPROVER_object_whole(ltable))
+             __CPROVER_object_upto(table, ((size_t)1 << hash_bits) * sizeof *table))
+LZVN_ASSIGNS(long_table != 0: __CPROVER_object_upto(ltable, ((size_t)1 << hash_bits) * sizeof *ltable))
 LZVN_ENSURES(__CPROVER_return_value <= dst_size)
 #endif
 {
@@ -1104,23 +1064,6 @@ LZVN_FAST_INSTANCE(6, 1, 1)
 size_t lzvn_encode_fast_buffer(void *dst_v, size_t dst_size, const void *src_v, size_t src_size,
                                int hash_bits, int min_match, int skip_shift, int max_step, int long_table,
                                int lazy, uint16_t *table, uint16_t *ltable)
-#ifdef LZVN_PROOF
-LZVN_REQUIRES(src_v != NULL && __CPROVER_r_ok(src_v, src_size))
-LZVN_REQUIRES(dst_v != NULL && __CPROVER_w_ok(dst_v, dst_size))
-LZVN_REQUIRES(!__CPROVER_same_object(src_v, dst_v))
-LZVN_REQUIRES(hash_bits >= 10 && hash_bits <= 16)
-LZVN_REQUIRES(min_match >= 4 && min_match <= (long_table || lazy ? 6 : 8))
-LZVN_REQUIRES(skip_shift >= 1 && skip_shift <= 31)
-LZVN_REQUIRES(max_step >= 1 && max_step <= 64)
-LZVN_REQUIRES(long_table == 0 || long_table == 1)
-LZVN_REQUIRES(lazy == 0 || lazy == 1)
-LZVN_REQUIRES(__CPROVER_rw_ok(table, ((size_t)1 << hash_bits) * sizeof *table))
-LZVN_REQUIRES(!long_table || (ltable != NULL && __CPROVER_rw_ok(ltable, ((size_t)1 << hash_bits) * sizeof *ltable)))
-LZVN_ASSIGNS(__CPROVER_object_upto(dst_v, dst_size),
-             __CPROVER_object_whole(table))
-LZVN_ASSIGNS(long_table != 0 && ltable != NULL: __CPROVER_object_whole(ltable))
-LZVN_ENSURES(__CPROVER_return_value <= dst_size)
-#endif
 {
   unsigned char *d = dst_v;
   const unsigned char *s = src_v;
@@ -1168,14 +1111,18 @@ LZVN_ENSURES(__CPROVER_return_value <= dst_size)
 static __attribute__((noinline)) void lzvn_zopt_build_candidates(lzvn_zopt_scratch *z,
                                                                  const unsigned char *src,
                                                                  lzvn_offset src_end, int32_t end_pos)
-LZVN_REQUIRES(z != NULL && __CPROVER_rw_ok(z, sizeof *z))
-LZVN_REQUIRES(src != NULL && __CPROVER_r_ok(src, (size_t)src_end))
+LZVN_REQUIRES(z != NULL && LZVN_ZOPT_LAYOUT_OK(z))
 LZVN_REQUIRES(end_pos >= 0 && end_pos <= LZVN_ZOPT_BLOCK_SIZE)
-LZVN_ASSIGNS(__CPROVER_object_whole(z))
-LZVN_ENSURES(z->max_tuples == __CPROVER_old(z->max_tuples))
-LZVN_ENSURES(z->tup_M == __CPROVER_old(z->tup_M))
-LZVN_ENSURES(z->tup_L == __CPROVER_old(z->tup_L))
-LZVN_ENSURES(z->tup_D == __CPROVER_old(z->tup_D))
+LZVN_REQUIRES((lzvn_offset)end_pos + 4 <= src_end &&
+              src_end <= (lzvn_offset)LZVN_ZOPT_BLOCK_SIZE + LZVN_ZOPT_SRC_PADDING)
+LZVN_REQUIRES(src != NULL && __CPROVER_r_ok(src, (size_t)src_end))
+LZVN_REQUIRES(!__CPROVER_same_object(z, src))
+LZVN_REQUIRES(LZVN_PROOF_RANGES_DISJOINT(src, (size_t)src_end, z->cand_len, LZVN_ZOPT_FOOTPRINT(z)))
+LZVN_ASSIGNS(__CPROVER_object_upto(z->cand_len, (size_t)LZVN_ZOPT_BLOCK_SIZE * (size_t)z->cand_capacity * sizeof *z->cand_len),
+             __CPROVER_object_upto(z->cand_dist, (size_t)LZVN_ZOPT_BLOCK_SIZE * (size_t)z->cand_capacity * sizeof *z->cand_dist),
+             __CPROVER_object_upto(z->bt_head, ((size_t)1 << z->hash_bits) * sizeof *z->bt_head),
+             __CPROVER_object_upto(z->bt_son, 2 * (size_t)LZVN_ZOPT_BLOCK_SIZE * sizeof *z->bt_son),
+             __CPROVER_object_upto(z->cand_count, (size_t)LZVN_ZOPT_BLOCK_SIZE * sizeof *z->cand_count))
 #else
 static void lzvn_zopt_build_candidates(lzvn_zopt_scratch *z,
                                        const unsigned char *src,
@@ -1248,12 +1195,50 @@ static void lzvn_zopt_build_candidates(lzvn_zopt_scratch *z,
 // equal-key state was already cheaper-or-equal or the front is full of
 // cheaper states. A self-referencing run_start_slot (passed as -1) must be
 // patched by the caller once the slot is known.
+#if defined(LZVN_OPTIMAL_PROOF)
+static __attribute__((noinline)) int32_t lzvn_pareto_insert(lzvn_pareto_scratch *p, int32_t pos,
+                                  int32_t cost, int32_t run_len,
+                                  int32_t last_dist, int32_t via_len,
+                                  int32_t via_dist, int32_t src_slot,
+                                  int32_t run_start_pos,
+                                  int32_t run_start_slot)
+LZVN_REQUIRES(p != NULL && __CPROVER_rw_ok(p, sizeof *p))
+LZVN_REQUIRES(1 <= p->k_cap && p->k_cap <= LZVN_PARETO_MAX_K)
+LZVN_REQUIRES(0 <= pos && pos <= LZVN_ZOPT_BLOCK_SIZE)
+LZVN_REQUIRES(__CPROVER_rw_ok(p->count, LZVN_PARETO_ROWS * sizeof *p->count))
+LZVN_REQUIRES(__CPROVER_rw_ok(p->worst_cost, LZVN_PARETO_ROWS * sizeof *p->worst_cost))
+LZVN_REQUIRES(__CPROVER_rw_ok(p->slots, LZVN_PARETO_ROWS * (size_t)p->k_cap * sizeof *p->slots))
+LZVN_REQUIRES(!__CPROVER_same_object(p, p->count) && !__CPROVER_same_object(p, p->worst_cost) &&
+              !__CPROVER_same_object(p, p->slots))
+LZVN_REQUIRES(LZVN_PROOF_RANGES_DISJOINT(p->count, LZVN_PARETO_ROWS * sizeof *p->count,
+                                         p->worst_cost, LZVN_PARETO_ROWS * sizeof *p->worst_cost))
+LZVN_REQUIRES(LZVN_PROOF_RANGES_DISJOINT(p->count, LZVN_PARETO_ROWS * sizeof *p->count,
+                                         p->slots, LZVN_PARETO_ROWS * (size_t)p->k_cap * sizeof *p->slots))
+LZVN_REQUIRES(LZVN_PROOF_RANGES_DISJOINT(p->worst_cost, LZVN_PARETO_ROWS * sizeof *p->worst_cost,
+                                         p->slots, LZVN_PARETO_ROWS * (size_t)p->k_cap * sizeof *p->slots))
+LZVN_REQUIRES(0 <= p->count[pos] && p->count[pos] <= p->k_cap)
+LZVN_ASSIGNS(p->count[pos], p->worst_cost[pos],
+             __CPROVER_object_upto((p->slots + pos * p->k_cap),
+                                   p->k_cap * sizeof *(p->slots + pos * p->k_cap)))
+LZVN_ENSURES(__CPROVER_old(p->count[pos]) <= p->count[pos] && p->count[pos] <= p->k_cap)
+LZVN_ENSURES(-1 <= __CPROVER_return_value && __CPROVER_return_value < p->count[pos])
+LZVN_ENSURES(__CPROVER_return_value < 0 ||
+             LZVN_PARETO_SLOT_IS(LZVN_PARETO_SLOT(p, pos, __CPROVER_return_value), cost, run_len,
+                                 last_dist, via_len, via_dist, src_slot, run_start_pos,
+                                 run_start_slot))
+LZVN_ENSURES(lzvn_proof_front_slot < 0 || lzvn_proof_front_slot >= p->count[pos] ||
+             lzvn_proof_front_slot == __CPROVER_return_value ||
+             (lzvn_proof_front_slot < __CPROVER_old(p->count[pos]) &&
+              LZVN_PARETO_SLOT_KEPT(LZVN_PARETO_SLOT(p, pos, lzvn_proof_front_slot))))
+#else
 static int32_t lzvn_pareto_insert(lzvn_pareto_scratch *p, int32_t pos,
                                   int32_t cost, int32_t run_len,
                                   int32_t last_dist, int32_t via_len,
                                   int32_t via_dist, int32_t src_slot,
                                   int32_t run_start_pos,
-                                  int32_t run_start_slot) {
+                                  int32_t run_start_slot)
+#endif
+{
   int32_t k_cap = p->k_cap;
   int32_t cnt = p->count[pos];
   lzvn_pareto_slot *slots = p->slots + (size_t)pos * (size_t)k_cap;
@@ -1883,19 +1868,26 @@ static __attribute__((noinline)) int lzvn_pareto_run_dp(lzvn_zopt_scratch *z, lz
                                                         const unsigned char *src,
                                                         lzvn_offset src_end, int32_t start_pos,
                                                         int32_t end_pos)
-LZVN_REQUIRES(z != NULL && __CPROVER_rw_ok(z, sizeof *z))
-LZVN_REQUIRES(p != NULL && __CPROVER_rw_ok(p, sizeof *p))
+LZVN_REQUIRES(z != NULL && LZVN_ZOPT_LAYOUT_OK(z))
+LZVN_REQUIRES(p != NULL && LZVN_PARETO_LAYOUT_OK(p))
+LZVN_REQUIRES(LZVN_OPTIMAL_HEADERS_APART(z, p))
+LZVN_REQUIRES(LZVN_PROOF_RANGES_DISJOINT(z->cand_len, LZVN_ZOPT_FOOTPRINT(z), p->count, LZVN_PARETO_FOOTPRINT(p)))
 LZVN_REQUIRES(src_end >= 0 && src != NULL && __CPROVER_r_ok(src, (size_t)src_end))
+LZVN_REQUIRES(!__CPROVER_same_object(z, src) && !__CPROVER_same_object(p, src))
+LZVN_REQUIRES(LZVN_PROOF_RANGES_DISJOINT(src, (size_t)src_end, z->cand_len, LZVN_ZOPT_FOOTPRINT(z)) &&
+              LZVN_PROOF_RANGES_DISJOINT(src, (size_t)src_end, p->count, LZVN_PARETO_FOOTPRINT(p)))
 LZVN_REQUIRES(0 <= start_pos && start_pos <= end_pos &&
               end_pos <= LZVN_ZOPT_BLOCK_SIZE && end_pos <= src_end)
-LZVN_REQUIRES(LZVN_PARETO_STORAGE_OK(z, p, end_pos))
 LZVN_ASSIGNS(z->n_tuples,
              __CPROVER_object_upto(p->count, ((size_t)end_pos + 1) * sizeof *p->count),
              __CPROVER_object_upto(p->worst_cost, ((size_t)end_pos + 1) * sizeof *p->worst_cost),
              __CPROVER_object_upto(p->slots, ((size_t)end_pos + 1) * (size_t)p->k_cap * sizeof *p->slots),
              __CPROVER_object_upto(z->tup_M, (size_t)z->max_tuples * sizeof *z->tup_M),
              __CPROVER_object_upto(z->tup_L, (size_t)z->max_tuples * sizeof *z->tup_L),
-             __CPROVER_object_upto(z->tup_D, (size_t)z->max_tuples * sizeof *z->tup_D))
+             __CPROVER_object_upto(z->tup_D, (size_t)z->max_tuples * sizeof *z->tup_D),
+             __CPROVER_object_upto(z->rev_len, (size_t)z->max_tuples * sizeof *z->rev_len),
+             __CPROVER_object_upto(z->rev_dist, (size_t)z->max_tuples * sizeof *z->rev_dist),
+             __CPROVER_object_upto(z->rev_lit_run, (size_t)z->max_tuples * sizeof *z->rev_lit_run))
 LZVN_ENSURES(__CPROVER_return_value == 0 || __CPROVER_return_value == 1)
 LZVN_ENSURES(z->tup_M == __CPROVER_old(z->tup_M))
 LZVN_ENSURES(z->tup_L == __CPROVER_old(z->tup_L))
@@ -1923,7 +1915,8 @@ static int lzvn_pareto_run_dp(lzvn_zopt_scratch *z, lzvn_pareto_scratch *p,
 // Cheapest state at end_pos, before the dangling-final-run correction.
 #if defined(LZVN_OPTIMAL_PROOF)
 static __attribute__((noinline)) int32_t lzvn_pareto_total_cost(lzvn_pareto_scratch *p, int32_t end_pos)
-LZVN_REQUIRES(p != NULL && __CPROVER_rw_ok(p, sizeof *p))
+LZVN_REQUIRES(p != NULL && LZVN_PARETO_LAYOUT_OK(p))
+LZVN_REQUIRES(0 <= end_pos && end_pos <= LZVN_ZOPT_BLOCK_SIZE)
 LZVN_ASSIGNS()
 LZVN_ENSURES(__CPROVER_return_value >= 0 && __CPROVER_return_value <= 1000000)
 #else
@@ -1947,7 +1940,7 @@ static __attribute__((noinline)) size_t lzvn_zopt_commit(const unsigned char *sr
                                                          int32_t start_pos)
 LZVN_REQUIRES(src != NULL)
 LZVN_REQUIRES(dst != NULL && __CPROVER_w_ok(dst, dst_size))
-LZVN_REQUIRES(!__CPROVER_same_object(src, dst))
+LZVN_REQUIRES(LZVN_PROOF_RANGES_DISJOINT(src, (size_t)LZVN_ZOPT_BLOCK_SIZE + LZVN_ZOPT_SRC_PADDING, dst, dst_size))
 LZVN_REQUIRES(z != NULL && __CPROVER_r_ok(z, sizeof *z))
 LZVN_ASSIGNS(__CPROVER_object_upto(dst, dst_size))
 LZVN_ENSURES(__CPROVER_return_value <= dst_size)
@@ -1977,9 +1970,7 @@ static size_t lzvn_zopt_commit(const unsigned char *src, unsigned char *dst,
     cursor += (int32_t)(L + M);
   }
 
-  q1 = dst + dst_size; // restore full range for the end-of-stream marker
-  if (q + 8 > q1)
-    return 0;
+  // The loop leaves q < dst + dst_size - 8, so the marker fits.
   store8(q, 0x06);
   q += 8;
   return (size_t)(q - dst);
@@ -2019,45 +2010,13 @@ size_t lzvn_encode_optimal_buffer_pareto(void *dst, size_t dst_size,
 
 // API entry points
 
-// Whole-buffer wrapper around lzvn_encode_greedy_wide.
+// Whole-buffer wrapper around lzvn_encode_greedy_wide; contract in
+// lzvn_encode_base.h.
 size_t lzvn_encode_greedy_wide_buffer(void *__restrict dst, size_t dst_size,
                                       const void *__restrict src, size_t src_size,
                                       int32_t hash_bits, int32_t hash_width,
                                       int32_t *hist_pos, uint32_t *hist_value,
                                       uint16_t *hist_cursor)
-#ifdef LZVN_PROOF
-LZVN_REQUIRES(src != NULL && __CPROVER_r_ok(src, src_size))
-LZVN_REQUIRES(dst != NULL && __CPROVER_w_ok(dst, dst_size))
-LZVN_REQUIRES(!__CPROVER_same_object(src, dst))
-LZVN_REQUIRES(hash_bits >= 10 && hash_bits <= 16)
-LZVN_REQUIRES(hash_width >= 1 && hash_width <= 64)
-LZVN_REQUIRES(__CPROVER_rw_ok(hist_pos, ((size_t)1 << hash_bits) * (size_t)hash_width * sizeof *hist_pos))
-LZVN_REQUIRES(__CPROVER_rw_ok(hist_value, ((size_t)1 << hash_bits) * (size_t)hash_width * sizeof *hist_value))
-LZVN_REQUIRES(__CPROVER_rw_ok(hist_cursor, ((size_t)1 << hash_bits) * sizeof *hist_cursor))
-LZVN_REQUIRES(!__CPROVER_same_object(src, hist_pos) &&
-              !__CPROVER_same_object(src, hist_value) &&
-              !__CPROVER_same_object(src, hist_cursor))
-LZVN_REQUIRES(LZVN_PROOF_RANGES_DISJOINT(dst, dst_size,
-              hist_pos, ((size_t)1 << hash_bits) * (size_t)hash_width * sizeof *hist_pos))
-LZVN_REQUIRES(LZVN_PROOF_RANGES_DISJOINT(dst, dst_size,
-              hist_value, ((size_t)1 << hash_bits) * (size_t)hash_width * sizeof *hist_value))
-LZVN_REQUIRES(LZVN_PROOF_RANGES_DISJOINT(dst, dst_size,
-              hist_cursor, ((size_t)1 << hash_bits) * sizeof *hist_cursor))
-LZVN_REQUIRES(LZVN_PROOF_RANGES_DISJOINT(hist_pos,
-              ((size_t)1 << hash_bits) * (size_t)hash_width * sizeof *hist_pos,
-              hist_value, ((size_t)1 << hash_bits) * (size_t)hash_width * sizeof *hist_value))
-LZVN_REQUIRES(LZVN_PROOF_RANGES_DISJOINT(hist_pos,
-              ((size_t)1 << hash_bits) * (size_t)hash_width * sizeof *hist_pos,
-              hist_cursor, ((size_t)1 << hash_bits) * sizeof *hist_cursor))
-LZVN_REQUIRES(LZVN_PROOF_RANGES_DISJOINT(hist_value,
-              ((size_t)1 << hash_bits) * (size_t)hash_width * sizeof *hist_value,
-              hist_cursor, ((size_t)1 << hash_bits) * sizeof *hist_cursor))
-LZVN_ASSIGNS(__CPROVER_object_upto(dst, dst_size),
-             __CPROVER_object_upto(hist_pos, ((size_t)1 << hash_bits) * (size_t)hash_width * sizeof *hist_pos),
-             __CPROVER_object_upto(hist_value, ((size_t)1 << hash_bits) * (size_t)hash_width * sizeof *hist_value),
-             __CPROVER_object_upto(hist_cursor, ((size_t)1 << hash_bits) * sizeof *hist_cursor))
-LZVN_ENSURES(__CPROVER_return_value <= dst_size)
-#endif
 {
   if (dst_size < LZVN_ENCODE_MIN_DST_SIZE)
     return 0;
@@ -2088,11 +2047,7 @@ LZVN_ENSURES(__CPROVER_return_value <= dst_size)
   if (state.src_literal != state.src_end)
     return 0;
 
-#ifdef LZVN_PROOF
-  return (size_t)(LZVN_OFFSET(state.dst) - LZVN_OFFSET(state.dst_begin));
-#else
   return (size_t)(state.dst - state.dst_begin);
-#endif
 }
 
 /*! Whole-buffer encode as pure literals, no match search at all: exactly

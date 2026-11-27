@@ -33,7 +33,7 @@ static size_t run_build_candidates(const unsigned char *content, int32_t n,
     return 0;
   }
   lzvn_zopt_scratch *z = (lzvn_zopt_scratch *)scratch_buf;
-  lzvn_zopt_scratch_init(z, cand_capacity, hash_bits);
+  lzvn_zopt_scratch_init(z, z, cand_capacity, hash_bits);
   z->search_depth = search_depth;
 
   // build_candidates' load4 margin needs real bytes past the logical end.
@@ -95,9 +95,9 @@ static void check_dp_bytes(const char *label, const unsigned char *content) {
   }
   lzvn_zopt_scratch *z = (lzvn_zopt_scratch *)zbuf;
   lzvn_pareto_scratch *p = (lzvn_pareto_scratch *)pbuf;
-  lzvn_zopt_scratch_init(z, cand_capacity, hash_bits);
+  lzvn_zopt_scratch_init(z, z, cand_capacity, hash_bits);
   z->search_depth = 32;
-  lzvn_pareto_scratch_init(p, k);
+  lzvn_pareto_scratch_init(p, p, k);
   static unsigned char padded[TEST_N + LZVN_ZOPT_SRC_PADDING];
   memcpy(padded, content, TEST_N);
   memset(padded + TEST_N, 0, LZVN_ZOPT_SRC_PADDING);

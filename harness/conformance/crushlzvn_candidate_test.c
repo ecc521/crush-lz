@@ -46,7 +46,7 @@ static int32_t roundtrip_optimal(const char *label, const unsigned char *src,
     g_failures++;
     return -1;
   }
-  lzvn_zopt_scratch_init(z, cand_capacity, hash_bits);
+  lzvn_zopt_scratch_init(z, z, cand_capacity, hash_bits);
   z->search_depth = depth;
   size_t pneed = lzvn_pareto_scratch_size(1);
   lzvn_pareto_scratch *p = (lzvn_pareto_scratch *)malloc(pneed);
@@ -56,7 +56,7 @@ static int32_t roundtrip_optimal(const char *label, const unsigned char *src,
     free(z);
     return -1;
   }
-  lzvn_pareto_scratch_init(p, 1);
+  lzvn_pareto_scratch_init(p, p, 1);
 
   // build_candidates' load4 margin and the DP's repeat-distance probe need
   // real bytes past the logical end.
@@ -128,7 +128,7 @@ static void check_three_byte_match(void) {
     g_failures++;
     return;
   }
-  lzvn_zopt_scratch_init(z, cand_capacity, LZVN_ZOPT_MIN_HASH_BITS);
+  lzvn_zopt_scratch_init(z, z, cand_capacity, LZVN_ZOPT_MIN_HASH_BITS);
   z->search_depth = 32; // scratch_init does not set this
 
   unsigned char padded[64 + 16];

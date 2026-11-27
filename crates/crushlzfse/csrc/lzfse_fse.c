@@ -59,11 +59,18 @@ void fse_init_encoder_table(int nstates, int nsymbols,
 // states and leave the rest as the previous block's table had them, as the
 // reference decoder does.
 #define FSE_FAST_RUN 8
-#ifdef LZFSE_TABLE_VALUE_PROOF
+#if defined(LZFSE_TABLE_VALUE_PROOF) || defined(LZFSE_PROOF_FRAME_INTERFACE)
+#define LZFSE_PROOF_ROW_INVARIANTS
+#ifndef LZFSE_TABLE_VALUE_PROOF
+//  The queried row is the frame's ghost index (lzfse_internal.h).
+#define proof_literal_query lzfse_proof_q_lit
+#endif
+//  Rows past the table hold nothing to check.
 #define LZFSE_PROOF_LITERAL_ROW_VALID(q)                                      \
-  ((((uint32_t)t[(q)] & 255) <= 10) &&                                       \
-   (((uint32_t)t[(q)] >> 16) +                                               \
-        (((uint32_t)1 << ((uint32_t)t[(q)] & 255)) - 1) < (uint32_t)nstates))
+  ((q) >= (size_t)nstates ||                                                  \
+   ((((uint32_t)t[(q)] & 255) <= 10) &&                                      \
+    (((uint32_t)t[(q)] >> 16) +                                              \
+         (((uint32_t)1 << ((uint32_t)t[(q)] & 255)) - 1) < (uint32_t)nstates)))
 #endif
 #ifdef LZFSE_VALUE_TABLE_PROOF
 #ifdef LZFSE_VALUE_COVERAGE_PROOF
@@ -100,6 +107,8 @@ void fse_init_encoder_table(int nstates, int nsymbols,
     proof_dst->vbase = (int32_t)((word) >> 32);                               \
     LZFSE_PROOF_VALUE_COVERAGE_STORE(proof_dst, owned);                      \
   } while (0)
+#define LZFSE_PROOF_VALUE_ROW_INVARIANTS
+#define LZFSE_PROOF_ROW_FLAG proof_row_valid,
 #else
 #define LZFSE_STORE_VALUE_ROW(dst, word, owned) memcpy((dst), &(word), 8)
 #endif
@@ -122,47 +131,27 @@ int fse_init_decoder_table(int nstates, int nsymbols,
   assert(nsymbols <= 256);
   assert(nstates > FSE_FAST_RUN);
   int n_clz = __builtin_clz(nstates);
-#if defined(LZFSE_TABLE_VALUE_PROOF) && defined(LZFSE_TABLE_PREFIX_SUMMARY)
-  // Frama-C's fse_table_prefix target enforces these exact-source relations.
-  // CBMC's SAT backend ignores quantified loop invariants, so this proof
-  // variant imports the relation one queried outer-loop step at a time.
-  int proof_prefix[257];
-  int sum_of_freq = nondet_int();
-  proof_prefix[0] = 0;
-  __CPROVER_assume(0 <= sum_of_freq &&
-                   (size_t)sum_of_freq <= (size_t)nsymbols * 65535);
-  __CPROVER_assume(proof_prefix[nsymbols] == sum_of_freq);
-#else
   int sum_of_freq = 0;
-#ifdef LZFSE_TABLE_VALUE_PROOF
-  int proof_prefix[257];
-  proof_prefix[0] = 0;
-#endif
   for (int i = 0; i < nsymbols; i++)
-#if defined(LZFSE_PROOF) && !defined(LZFSE_TABLE_VALUE_PROOF)
+#if defined(LZFSE_PROOF)
     LZFSE_LOOP_ASSIGNS(i, sum_of_freq)
     LZFSE_LOOP_INVARIANT(0 <= i && i <= nsymbols && sum_of_freq >= 0 && (size_t)sum_of_freq <= (size_t)i * 65535)
     LZFSE_LOOP_DECREASES(nsymbols - i)
 #endif
   {
     sum_of_freq += freq[i];
-#ifdef LZFSE_TABLE_VALUE_PROOF
-    proof_prefix[i + 1] = sum_of_freq;
-#endif
   }
-#endif
   if (sum_of_freq > nstates)
     return -1;
   const int fast_run = sum_of_freq == nstates ? FSE_FAST_RUN : -1;
   int tp = 0;
   for (int i = 0; i < nsymbols; i++)
-#if defined(LZFSE_TABLE_VALUE_PROOF)
+#if defined(LZFSE_PROOF_ROW_INVARIANTS)
     LZFSE_LOOP_ASSIGNS(i, tp, __CPROVER_object_upto(t, (size_t)(nstates + FSE_DECODER_TABLE_SLACK) * sizeof *t))
-    LZFSE_LOOP_INVARIANT(0 <= i && i <= nsymbols && 0 <= tp && tp <= nstates &&
-                         tp == proof_prefix[i])
-    LZFSE_LOOP_INVARIANT(proof_literal_query < (size_t)nstates &&
-                         ((proof_literal_query < (size_t)tp || fast_run < 0) ==>
-                          LZFSE_PROOF_LITERAL_ROW_VALID(proof_literal_query)))
+    LZFSE_LOOP_INVARIANT(0 <= i && i <= nsymbols && 0 <= tp && tp <= nstates)
+    LZFSE_LOOP_INVARIANT((proof_literal_query < (size_t)nstates &&
+                          (proof_literal_query < (size_t)tp || fast_run < 0)) ==>
+                         LZFSE_PROOF_LITERAL_ROW_VALID(proof_literal_query))
     LZFSE_LOOP_DECREASES(nsymbols - i)
 #elif defined(LZFSE_PROOF)
     LZFSE_LOOP_ASSIGNS(i, tp, __CPROVER_object_upto(t, (size_t)(nstates + FSE_DECODER_TABLE_SLACK) * sizeof *t))
@@ -170,11 +159,6 @@ int fse_init_decoder_table(int nstates, int nsymbols,
     LZFSE_LOOP_DECREASES(nsymbols - i)
 #endif
   {
-#if defined(LZFSE_TABLE_VALUE_PROOF) && defined(LZFSE_TABLE_PREFIX_SUMMARY)
-    __CPROVER_assume(0 <= proof_prefix[i] &&
-                     (size_t)proof_prefix[i] <= (size_t)i * 65535 &&
-                     proof_prefix[i + 1] == proof_prefix[i] + (int)freq[i]);
-#endif
     int f = (int)freq[i];
     if (tp + f > nstates)
       return -1;
@@ -207,7 +191,7 @@ int fse_init_decoder_table(int nstates, int nsymbols,
     uint32_t step1 = (uint32_t)1 << (k + 15);
     if (f <= fast_run) {
       for (int j = 0; j < FSE_FAST_RUN; j++)
-#if defined(LZFSE_TABLE_VALUE_PROOF)
+#if defined(LZFSE_PROOF_ROW_INVARIANTS)
         LZFSE_LOOP_ASSIGNS(j, __CPROVER_object_upto(t + tp, FSE_FAST_RUN * sizeof *t))
         LZFSE_LOOP_INVARIANT(0 <= j && j <= FSE_FAST_RUN)
         LZFSE_LOOP_INVARIANT(proof_literal_query < (size_t)tp ==>
@@ -224,7 +208,7 @@ int fse_init_decoder_table(int nstates, int nsymbols,
 #endif
         t[tp + j] = (int32_t)(w0 + (uint32_t)j * step0);
       for (int j = 0; j < FSE_FAST_RUN; j++)
-#if defined(LZFSE_TABLE_VALUE_PROOF)
+#if defined(LZFSE_PROOF_ROW_INVARIANTS)
         LZFSE_LOOP_ASSIGNS(j, __CPROVER_object_upto(t + tp + j0, FSE_FAST_RUN * sizeof *t))
         LZFSE_LOOP_INVARIANT(0 <= j && j <= FSE_FAST_RUN)
         LZFSE_LOOP_INVARIANT(proof_literal_query < (size_t)tp ==>
@@ -245,7 +229,7 @@ int fse_init_decoder_table(int nstates, int nsymbols,
         t[tp + j0 + j] = (int32_t)(w1 + (uint32_t)j * step1);
     } else {
       for (int j = 0; j < j0; j++)
-#if defined(LZFSE_TABLE_VALUE_PROOF)
+#if defined(LZFSE_PROOF_ROW_INVARIANTS)
         LZFSE_LOOP_ASSIGNS(j, __CPROVER_object_upto(t + tp, (size_t)j0 * sizeof *t))
         LZFSE_LOOP_INVARIANT(0 <= j && j <= j0)
         LZFSE_LOOP_INVARIANT(proof_literal_query < (size_t)tp ==>
@@ -263,7 +247,7 @@ int fse_init_decoder_table(int nstates, int nsymbols,
 #endif
         t[tp + j] = (int32_t)(w0 + (uint32_t)j * step0);
       for (int j = 0; j < f - j0; j++)
-#if defined(LZFSE_TABLE_VALUE_PROOF)
+#if defined(LZFSE_PROOF_ROW_INVARIANTS)
         LZFSE_LOOP_ASSIGNS(j, __CPROVER_object_upto(t + tp + j0, (size_t)(f - j0) * sizeof *t))
         LZFSE_LOOP_INVARIANT(0 <= j && j <= f - j0)
         LZFSE_LOOP_INVARIANT(proof_literal_query < (size_t)tp ==>
@@ -286,6 +270,9 @@ int fse_init_decoder_table(int nstates, int nsymbols,
     }
     tp += f;
   }
+  // Never taken: both loops sum the same frequencies.
+  if (__builtin_expect(fast_run >= 0 && tp != nstates, 0))
+    return -1;
   return 0; // OK
 }
 
@@ -302,44 +289,27 @@ int fse_init_value_decoder_table(int nstates, int nsymbols,
   assert(nsymbols <= 256);
   assert(nstates > FSE_FAST_RUN);
   int n_clz = __builtin_clz(nstates);
-#if defined(LZFSE_VALUE_TABLE_PROOF) && defined(LZFSE_TABLE_PREFIX_SUMMARY)
-  int proof_prefix[257];
-  int sum_of_freq = nondet_int();
-  proof_prefix[0] = 0;
-  __CPROVER_assume(0 <= sum_of_freq &&
-                   (size_t)sum_of_freq <= (size_t)nsymbols * 65535);
-  __CPROVER_assume(proof_prefix[nsymbols] == sum_of_freq);
-#else
   int sum_of_freq = 0;
-#ifdef LZFSE_VALUE_TABLE_PROOF
-  int proof_prefix[257];
-  proof_prefix[0] = 0;
-#endif
   for (int i = 0; i < nsymbols; i++)
-#if defined(LZFSE_PROOF) && !defined(LZFSE_VALUE_TABLE_PROOF)
+#if defined(LZFSE_PROOF)
     LZFSE_LOOP_ASSIGNS(i, sum_of_freq)
     LZFSE_LOOP_INVARIANT(0 <= i && i <= nsymbols && sum_of_freq >= 0 && (size_t)sum_of_freq <= (size_t)i * 65535)
     LZFSE_LOOP_DECREASES(nsymbols - i)
 #endif
   {
     sum_of_freq += freq[i];
-#ifdef LZFSE_VALUE_TABLE_PROOF
-    proof_prefix[i + 1] = sum_of_freq;
-#endif
   }
-#endif
   if (sum_of_freq > nstates)
     return -1;
   const int fast_run = sum_of_freq == nstates ? FSE_FAST_RUN : -1;
   int tp = 0;
   for (int i = 0; i < nsymbols; i++)
-#if defined(LZFSE_VALUE_TABLE_PROOF)
-    LZFSE_LOOP_ASSIGNS(i, tp, proof_row_valid, __CPROVER_object_upto(t, (size_t)(nstates + FSE_DECODER_TABLE_SLACK) * sizeof *t))
-    LZFSE_LOOP_INVARIANT(0 <= i && i <= nsymbols && 0 <= tp && tp <= nstates &&
-                         tp == proof_prefix[i])
-    LZFSE_LOOP_INVARIANT(proof_value_query < (size_t)nstates &&
-                         ((proof_value_query < (size_t)tp || fast_run < 0) ==>
-                          LZFSE_PROOF_VALUE_ROW_VALID(proof_value_query)))
+#if defined(LZFSE_PROOF_VALUE_ROW_INVARIANTS)
+    LZFSE_LOOP_ASSIGNS(i, tp, LZFSE_PROOF_ROW_FLAG __CPROVER_object_upto(t, (size_t)(nstates + FSE_DECODER_TABLE_SLACK) * sizeof *t))
+    LZFSE_LOOP_INVARIANT(0 <= i && i <= nsymbols && 0 <= tp && tp <= nstates)
+    LZFSE_LOOP_INVARIANT((proof_value_query < (size_t)nstates &&
+                          (proof_value_query < (size_t)tp || fast_run < 0)) ==>
+                         LZFSE_PROOF_VALUE_ROW_VALID(proof_value_query))
     LZFSE_LOOP_DECREASES(nsymbols - i)
 #elif defined(LZFSE_PROOF)
     LZFSE_LOOP_ASSIGNS(i, tp, __CPROVER_object_upto(t, (size_t)(nstates + FSE_DECODER_TABLE_SLACK) * sizeof *t))
@@ -347,11 +317,6 @@ int fse_init_value_decoder_table(int nstates, int nsymbols,
     LZFSE_LOOP_DECREASES(nsymbols - i)
 #endif
   {
-#if defined(LZFSE_VALUE_TABLE_PROOF) && defined(LZFSE_TABLE_PREFIX_SUMMARY)
-    __CPROVER_assume(0 <= proof_prefix[i] &&
-                     (size_t)proof_prefix[i] <= (size_t)i * 65535 &&
-                     proof_prefix[i + 1] == proof_prefix[i] + (int)freq[i]);
-#endif
     int f = (int)freq[i];
     if (tp + f > nstates)
       return -1;
@@ -378,8 +343,8 @@ int fse_init_value_decoder_table(int nstates, int nsymbols,
     uint64_t step1 = (uint64_t)1 << (k + 15);
     if (f <= fast_run) {
       for (int j = 0; j < FSE_FAST_RUN; j++)
-#if defined(LZFSE_VALUE_TABLE_PROOF)
-        LZFSE_LOOP_ASSIGNS(j, proof_row_valid, __CPROVER_object_upto(t + tp, FSE_FAST_RUN * sizeof *t))
+#if defined(LZFSE_PROOF_VALUE_ROW_INVARIANTS)
+        LZFSE_LOOP_ASSIGNS(j, LZFSE_PROOF_ROW_FLAG __CPROVER_object_upto(t + tp, FSE_FAST_RUN * sizeof *t))
         LZFSE_LOOP_INVARIANT(0 <= j && j <= FSE_FAST_RUN)
         LZFSE_LOOP_INVARIANT(proof_value_query < (size_t)tp ==>
                              LZFSE_PROOF_VALUE_ROW_VALID(proof_value_query))
@@ -398,8 +363,8 @@ int fse_init_value_decoder_table(int nstates, int nsymbols,
         LZFSE_STORE_VALUE_ROW(t + tp + j, e, j < j0);
       }
       for (int j = 0; j < FSE_FAST_RUN; j++)
-#if defined(LZFSE_VALUE_TABLE_PROOF)
-        LZFSE_LOOP_ASSIGNS(j, proof_row_valid, __CPROVER_object_upto(t + tp + j0, FSE_FAST_RUN * sizeof *t))
+#if defined(LZFSE_PROOF_VALUE_ROW_INVARIANTS)
+        LZFSE_LOOP_ASSIGNS(j, LZFSE_PROOF_ROW_FLAG __CPROVER_object_upto(t + tp + j0, FSE_FAST_RUN * sizeof *t))
         LZFSE_LOOP_INVARIANT(0 <= j && j <= FSE_FAST_RUN)
         LZFSE_LOOP_INVARIANT(proof_value_query < (size_t)tp ==>
                              LZFSE_PROOF_VALUE_ROW_VALID(proof_value_query))
@@ -422,8 +387,8 @@ int fse_init_value_decoder_table(int nstates, int nsymbols,
       }
     } else {
       for (int j = 0; j < j0; j++)
-#if defined(LZFSE_VALUE_TABLE_PROOF)
-        LZFSE_LOOP_ASSIGNS(j, proof_row_valid, __CPROVER_object_upto(t + tp, (size_t)j0 * sizeof *t))
+#if defined(LZFSE_PROOF_VALUE_ROW_INVARIANTS)
+        LZFSE_LOOP_ASSIGNS(j, LZFSE_PROOF_ROW_FLAG __CPROVER_object_upto(t + tp, (size_t)j0 * sizeof *t))
         LZFSE_LOOP_INVARIANT(0 <= j && j <= j0)
         LZFSE_LOOP_INVARIANT(proof_value_query < (size_t)tp ==>
                              LZFSE_PROOF_VALUE_ROW_VALID(proof_value_query))
@@ -443,8 +408,8 @@ int fse_init_value_decoder_table(int nstates, int nsymbols,
         LZFSE_STORE_VALUE_ROW(t + tp + j, e, j < j0);
       }
       for (int j = 0; j < f - j0; j++)
-#if defined(LZFSE_VALUE_TABLE_PROOF)
-        LZFSE_LOOP_ASSIGNS(j, proof_row_valid, __CPROVER_object_upto(t + tp + j0, (size_t)(f - j0) * sizeof *t))
+#if defined(LZFSE_PROOF_VALUE_ROW_INVARIANTS)
+        LZFSE_LOOP_ASSIGNS(j, LZFSE_PROOF_ROW_FLAG __CPROVER_object_upto(t + tp + j0, (size_t)(f - j0) * sizeof *t))
         LZFSE_LOOP_INVARIANT(0 <= j && j <= f - j0)
         LZFSE_LOOP_INVARIANT(proof_value_query < (size_t)tp ==>
                              LZFSE_PROOF_VALUE_ROW_VALID(proof_value_query))
@@ -469,6 +434,9 @@ int fse_init_value_decoder_table(int nstates, int nsymbols,
     }
     tp += f;
   }
+  // Never taken: both loops sum the same frequencies.
+  if (__builtin_expect(fast_run >= 0 && tp != nstates, 0))
+    return -1;
   return 0; // OK
 }
 

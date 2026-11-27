@@ -235,20 +235,16 @@ LZFSE_ASSIGNS(__CPROVER_object_upto(dst, length + 8))
 static inline void copy(uint8_t *dst, const uint8_t *src, size_t length)
 #endif
 {
-#ifdef LZFSE_PROOF
-  uint8_t *dst_base = dst;
-  const uint8_t *src_base = src;
-#endif
   const uint8_t *dst_end = dst + length;
   do
 #ifdef LZFSE_PROOF
-    LZFSE_LOOP_ASSIGNS(dst, src, __CPROVER_object_upto(dst_base, length + 8))
-    LZFSE_LOOP_INVARIANT(__CPROVER_same_object(dst, dst_base) &&
-                         __CPROVER_same_object(src, src_base))
-    LZFSE_LOOP_INVARIANT(LZFSE_OFFSET(dst) >= LZFSE_OFFSET(dst_base) &&
+    LZFSE_LOOP_ASSIGNS(dst, src, __CPROVER_object_upto(dst, length + 8))
+    LZFSE_LOOP_INVARIANT(__CPROVER_same_object(dst, LZFSE_LOOP_ENTRY(dst)) &&
+                         __CPROVER_same_object(src, LZFSE_LOOP_ENTRY(src)))
+    LZFSE_LOOP_INVARIANT(LZFSE_OFFSET(dst) >= LZFSE_OFFSET(LZFSE_LOOP_ENTRY(dst)) &&
                          LZFSE_OFFSET(dst) < LZFSE_OFFSET(dst_end))
-    LZFSE_LOOP_INVARIANT(LZFSE_OFFSET(src) - LZFSE_OFFSET(src_base) ==
-                         LZFSE_OFFSET(dst) - LZFSE_OFFSET(dst_base))
+    LZFSE_LOOP_INVARIANT(LZFSE_OFFSET(src) - LZFSE_OFFSET(LZFSE_LOOP_ENTRY(src)) ==
+                         LZFSE_OFFSET(dst) - LZFSE_OFFSET(LZFSE_LOOP_ENTRY(dst)))
     LZFSE_LOOP_DECREASES(LZFSE_OFFSET(dst_end) - LZFSE_OFFSET(dst))
 #endif
   {
@@ -288,23 +284,19 @@ static inline void copy_literal_wide(uint8_t *dst, const uint8_t *src, size_t le
 #endif
     copy16(dst + k, src + k);
   if (__builtin_expect(length > LZFSE_DECODE_COPY_MARGIN, 0)) {
-#ifdef LZFSE_PROOF
-    uint8_t *dst_base = dst;
-    const uint8_t *src_base = src;
-#endif
     const uint8_t *dst_end = dst + length;
     dst += LZFSE_DECODE_COPY_MARGIN;
     src += LZFSE_DECODE_COPY_MARGIN;
+    //  The loop frame is taken on entry, LZFSE_DECODE_COPY_MARGIN past dst.
     do
 #ifdef LZFSE_PROOF
-      LZFSE_LOOP_ASSIGNS(dst, src,
-                         __CPROVER_object_upto(dst_base, length + LZFSE_DECODE_COPY_MARGIN))
-      LZFSE_LOOP_INVARIANT(__CPROVER_same_object(dst, dst_base) &&
-                           __CPROVER_same_object(src, src_base))
-      LZFSE_LOOP_INVARIANT(LZFSE_OFFSET(dst) >= LZFSE_OFFSET(dst_base) + LZFSE_DECODE_COPY_MARGIN &&
+      LZFSE_LOOP_ASSIGNS(dst, src, __CPROVER_object_upto(dst, length))
+      LZFSE_LOOP_INVARIANT(__CPROVER_same_object(dst, LZFSE_LOOP_ENTRY(dst)) &&
+                           __CPROVER_same_object(src, LZFSE_LOOP_ENTRY(src)))
+      LZFSE_LOOP_INVARIANT(LZFSE_OFFSET(dst) >= LZFSE_OFFSET(LZFSE_LOOP_ENTRY(dst)) &&
                            LZFSE_OFFSET(dst) < LZFSE_OFFSET(dst_end))
-      LZFSE_LOOP_INVARIANT(LZFSE_OFFSET(src) - LZFSE_OFFSET(src_base) ==
-                           LZFSE_OFFSET(dst) - LZFSE_OFFSET(dst_base))
+      LZFSE_LOOP_INVARIANT(LZFSE_OFFSET(src) - LZFSE_OFFSET(LZFSE_LOOP_ENTRY(src)) ==
+                           LZFSE_OFFSET(dst) - LZFSE_OFFSET(LZFSE_LOOP_ENTRY(dst)))
       LZFSE_LOOP_DECREASES(LZFSE_OFFSET(dst_end) - LZFSE_OFFSET(dst))
 #endif
     {
@@ -500,24 +492,22 @@ static int lzfse_decode_lmd(lzfse_decoder_state *s)
 int lzfse_decode(lzfse_decoder_state *s) {
 #ifdef LZFSE_PROOF
   // The contract's resumable state is the loop invariant; every pass that
-  // does not return lowers the rank in the decreases clause.
-  const uint8_t *const frame_src_begin = s->src_begin;
-  const uint8_t *const frame_src_end = s->src_end;
-  uint8_t *const frame_dst_begin = s->dst_begin;
-  uint8_t *const frame_dst_end = s->dst_end;
-  const uint8_t *const frame_src_entry = s->src;
-  uint8_t *const frame_dst_entry = s->dst;
+  // does not return lowers the rank in the decreases clause. Loop assigns
+  // are evaluated on entry.
   while (1)
-  LZFSE_LOOP_ASSIGNS(LZFSE_PROOF_STATE_FOOTPRINT(s), lzfse_proof_tables_ok,
-                     __CPROVER_object_upto(frame_dst_begin,
-                       (size_t)(LZFSE_OFFSET(frame_dst_end) - LZFSE_OFFSET(frame_dst_begin))))
-  LZFSE_LOOP_INVARIANT(s->src_begin == frame_src_begin && s->src_end == frame_src_end &&
-                       s->dst_begin == frame_dst_begin && s->dst_end == frame_dst_end)
+  LZFSE_LOOP_ASSIGNS(LZFSE_PROOF_STATE_FOOTPRINT(s),
+                     __CPROVER_object_upto(s->dst_begin,
+                       (size_t)(LZFSE_OFFSET(s->dst_end) - LZFSE_OFFSET(s->dst_begin)))
+                     LZFSE_PROOF_DECODE_EXTRA_TARGETS)
+  LZFSE_LOOP_INVARIANT(s->src_begin == LZFSE_LOOP_ENTRY(s->src_begin) &&
+                       s->src_end == LZFSE_LOOP_ENTRY(s->src_end) &&
+                       s->dst_begin == LZFSE_LOOP_ENTRY(s->dst_begin) &&
+                       s->dst_end == LZFSE_LOOP_ENTRY(s->dst_end))
   LZFSE_LOOP_INVARIANT(LZFSE_PROOF_DECODER_RESUMABLE(s))
-  LZFSE_LOOP_INVARIANT(LZFSE_OFFSET(s->src) >= LZFSE_OFFSET(frame_src_entry) &&
-                       LZFSE_OFFSET(s->dst) >= LZFSE_OFFSET(frame_dst_entry))
-  LZFSE_LOOP_INVARIANT(lzfse_proof_tables_ok == 1)
-  LZFSE_LOOP_DECREASES(2u * (size_t)(LZFSE_OFFSET(frame_src_end) - LZFSE_OFFSET(s->src)) +
+  LZFSE_LOOP_INVARIANT(LZFSE_OFFSET(s->src) >= LZFSE_OFFSET(LZFSE_LOOP_ENTRY(s->src)) &&
+                       LZFSE_OFFSET(s->dst) >= LZFSE_OFFSET(LZFSE_LOOP_ENTRY(s->dst)))
+  LZFSE_LOOP_INVARIANT(LZFSE_PROOF_TABLES_OK(&s->compressed_lzfse_block_state))
+  LZFSE_LOOP_DECREASES(2u * (size_t)(LZFSE_OFFSET(s->src_end) - LZFSE_OFFSET(s->src)) +
                        (s->block_magic != LZFSE_NO_BLOCK_MAGIC))
 #else
   while (1)
@@ -737,9 +727,6 @@ int lzfse_decode(lzfse_decoder_state *s) {
         dstate.dst_end = s->dst + bs->n_raw_bytes; // limit to raw bytes
       dstate.d_prev = bs->d_prev;
       dstate.end_of_stream = 0;
-#ifdef LZFSE_PROOF
-      dstate.truncated_mid_op = 0;
-#endif
 
       lzvn_decode(&dstate);
 
@@ -802,15 +789,12 @@ LZFSE_ENSURES(__CPROVER_return_value == 0 || __CPROVER_return_value == -1)
 #endif
 {
   size_t total = 0;
-#ifdef LZFSE_PROOF
-  const uint8_t *const src_initial = src;
-#endif
 
   for (;;)
 #ifdef LZFSE_PROOF
     LZFSE_LOOP_ASSIGNS(src, total, *out_len)
     LZFSE_LOOP_INVARIANT(__CPROVER_same_object(src, src_end))
-    LZFSE_LOOP_INVARIANT(LZFSE_OFFSET(src_initial) <= LZFSE_OFFSET(src) && LZFSE_OFFSET(src) <= LZFSE_OFFSET(src_end))
+    LZFSE_LOOP_INVARIANT(LZFSE_OFFSET(LZFSE_LOOP_ENTRY(src)) <= LZFSE_OFFSET(src) && LZFSE_OFFSET(src) <= LZFSE_OFFSET(src_end))
     LZFSE_LOOP_DECREASES(LZFSE_OFFSET(src_end) - LZFSE_OFFSET(src))
 #endif
   {

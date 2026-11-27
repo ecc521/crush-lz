@@ -178,10 +178,15 @@ static crushlzvn_regions crushlzvn_carve_optimal(void *base, int32_t cand_capaci
   off = align8(off + lzvn_pareto_scratch_size(pareto_k));
 
   r.padded_src = b + off;
-  // off deliberately not carried forward: zopt, pareto and padded_src are
-  // all dead by the time the alternate parse runs (see optimal_region_size),
-  // so it overlaps them from the base instead of sitting after them.
+  return r;
+}
 
+// The alternate parse's regions overlap the DP's from the base: zopt, pareto
+// and padded_src are dead by the time it runs (see optimal_region_size).
+static crushlzvn_regions crushlzvn_carve_optimal_alt(void *base) {
+  crushlzvn_regions r;
+  memset(&r, 0, sizeof(r));
+  uint8_t *b = (uint8_t *)base;
   size_t alt_off = 0;
   r.alt_tmp = b + alt_off;
   alt_off = align8(alt_off + alt_tmp_size_for());
@@ -321,39 +326,76 @@ static size_t finish_with_literal_fallback(uint8_t *dst, size_t dst_size,
   return have_result ? best_size : 0;
 }
 
-static size_t encode_block(uint8_t *dst, size_t dst_size,
-                           const uint8_t *src, size_t src_size,
-                           void *scratch,
-                           const crushlzvn_encode_params *params) {
+// Each strategy's block encode writes dst and the scratch_size bytes of
+// scratch, which hold at least crushlzvn_scratch_size(params).
+#if defined(CRUSHLZVN_DISPATCH_PROOF)
+#define CRUSHLZVN_BLOCK_CONTRACT(valid) \
+  __CPROVER_requires(params != NULL && __CPROVER_r_ok(params, sizeof *params) && (valid)) \
+  __CPROVER_requires(src_size <= (size_t)LZVN_ZOPT_BLOCK_SIZE) \
+  __CPROVER_requires(src != NULL && __CPROVER_r_ok(src, src_size)) \
+  __CPROVER_requires(dst != NULL && __CPROVER_w_ok(dst, dst_size)) \
+  __CPROVER_requires(!__CPROVER_same_object(src, dst)) \
+  __CPROVER_requires(scratch != NULL && __CPROVER_w_ok(scratch, scratch_size) && \
+                     scratch_size >= crushlzvn_scratch_size(params)) \
+  __CPROVER_requires(!__CPROVER_same_object(scratch, src)) \
+  __CPROVER_requires(!__CPROVER_same_object(params, scratch) && !__CPROVER_same_object(params, dst)) \
+  __CPROVER_requires(CRUSHLZVN_PROOF_RANGES_DISJOINT(scratch, scratch_size, dst, dst_size)) \
+  __CPROVER_assigns(__CPROVER_object_upto(dst, dst_size), __CPROVER_object_upto(scratch, scratch_size)) \
+  __CPROVER_ensures(__CPROVER_return_value <= dst_size)
+#else
+#define CRUSHLZVN_BLOCK_CONTRACT(valid)
+#endif
 
-  if (params->strategy == CRUSHLZVN_STRATEGY_FAST) {
-    uint16_t *table = (uint16_t *)scratch;
-    size_t entries = (size_t)1 << params->p.fast.hash_bits;
-    int long_table = params->p.fast.long_table;
-    memset(table, 0x00, (long_table ? 2 : 1) * entries * sizeof(uint16_t));
-    size_t sz = lzvn_encode_fast_buffer(dst, dst_size, src, src_size, params->p.fast.hash_bits,
-                                        params->p.fast.min_match, params->p.fast.skip_shift, params->p.fast.max_step,
-                                        long_table, params->p.fast.lazy, table, long_table ? table + entries : NULL);
-    return finish_with_literal_fallback(dst, dst_size, src, src_size, sz > 0, sz);
-  }
+static size_t encode_block_fast(uint8_t *dst, size_t dst_size,
+                                const uint8_t *src, size_t src_size,
+                                void *scratch, size_t scratch_size,
+                                const crushlzvn_encode_params *params)
+CRUSHLZVN_BLOCK_CONTRACT(params->strategy == CRUSHLZVN_STRATEGY_FAST && fast_params_valid(params))
+{
+  (void)scratch_size;
+  uint16_t *table = (uint16_t *)scratch;
+  size_t entries = (size_t)1 << params->p.fast.hash_bits;
+  int long_table = params->p.fast.long_table;
+  memset(table, 0x00, (long_table ? 2 : 1) * entries * sizeof(uint16_t));
+  size_t sz = lzvn_encode_fast_buffer(dst, dst_size, src, src_size, params->p.fast.hash_bits,
+                                      params->p.fast.min_match, params->p.fast.skip_shift, params->p.fast.max_step,
+                                      long_table, params->p.fast.lazy, table, long_table ? table + entries : NULL);
+  return finish_with_literal_fallback(dst, dst_size, src, src_size, sz > 0, sz);
+}
 
-  if (params->strategy == CRUSHLZVN_STRATEGY_GREEDY) {
-    crushlzvn_regions r = crushlzvn_carve_greedy(scratch, params->p.greedy.hash_bits, params->p.greedy.hash_width);
-    size_t sz = lzvn_encode_greedy_wide_buffer(dst, dst_size, src, src_size,
-                                               params->p.greedy.hash_bits, params->p.greedy.hash_width,
-                                               r.hist_pos, r.hist_value, r.hist_cursor);
-    return finish_with_literal_fallback(dst, dst_size, src, src_size, sz > 0, sz);
-  }
+static size_t encode_block_greedy(uint8_t *dst, size_t dst_size,
+                                  const uint8_t *src, size_t src_size,
+                                  void *scratch, size_t scratch_size,
+                                  const crushlzvn_encode_params *params)
+CRUSHLZVN_BLOCK_CONTRACT(params->strategy == CRUSHLZVN_STRATEGY_GREEDY && greedy_params_valid(params))
+{
+  (void)scratch_size;
+  crushlzvn_regions r = crushlzvn_carve_greedy(scratch, params->p.greedy.hash_bits, params->p.greedy.hash_width);
+  size_t sz = lzvn_encode_greedy_wide_buffer(dst, dst_size, src, src_size,
+                                             params->p.greedy.hash_bits, params->p.greedy.hash_width,
+                                             r.hist_pos, r.hist_value, r.hist_cursor);
+  return finish_with_literal_fallback(dst, dst_size, src, src_size, sz > 0, sz);
+}
 
-  // OPTIMAL strategy.
-
+// The DP parse into dst.
+static size_t encode_block_optimal_dp(uint8_t *dst, size_t dst_size,
+                                      const uint8_t *src, size_t src_size,
+                                      void *scratch, size_t scratch_size,
+                                      const crushlzvn_encode_params *params)
+CRUSHLZVN_BLOCK_CONTRACT(params->strategy == CRUSHLZVN_STRATEGY_OPTIMAL && optimal_params_valid(params))
+{
+  (void)scratch_size;
   int32_t cand_capacity = cand_capacity_for(params);
   crushlzvn_regions r = crushlzvn_carve_optimal(scratch, cand_capacity,
                                                 params->p.optimal.hash_bits, params->p.optimal.pareto_k);
 
-  lzvn_zopt_scratch_init(r.zopt, cand_capacity, params->p.optimal.hash_bits);
-  r.zopt->search_depth = params->p.optimal.search_depth;
-  lzvn_pareto_scratch_init(r.pareto, params->p.optimal.pareto_k);
+  // The headers stay on the stack: only their arrays live in scratch.
+  lzvn_zopt_scratch zopt;
+  lzvn_pareto_scratch pareto;
+  memset(&zopt, 0, sizeof(zopt));
+  lzvn_zopt_scratch_init(&zopt, r.zopt, cand_capacity, params->p.optimal.hash_bits);
+  zopt.search_depth = params->p.optimal.search_depth;
+  lzvn_pareto_scratch_init(&pareto, r.pareto, params->p.optimal.pareto_k);
 
   // The piece, then padding the candidate search may safely over-read; no
   // history is copied in any more, a call encodes exactly one
@@ -362,10 +404,19 @@ static size_t encode_block(uint8_t *dst, size_t dst_size,
   memcpy(piece, src, src_size);
   memset(piece + src_size, 0, LZVN_ZOPT_SRC_PADDING);
 
+  return lzvn_encode_optimal_buffer_pareto(dst, dst_size, piece, src_size, &zopt, &pareto);
+}
+
+static size_t encode_block_optimal(uint8_t *dst, size_t dst_size,
+                                   const uint8_t *src, size_t src_size,
+                                   void *scratch, size_t scratch_size,
+                                   const crushlzvn_encode_params *params)
+CRUSHLZVN_BLOCK_CONTRACT(params->strategy == CRUSHLZVN_STRATEGY_OPTIMAL && optimal_params_valid(params))
+{
   int have_result = 0;
   size_t best_size = 0;
 
-  size_t dp_size = lzvn_encode_optimal_buffer_pareto(dst, dst_size, piece, src_size, r.zopt, r.pareto);
+  size_t dp_size = encode_block_optimal_dp(dst, dst_size, src, src_size, scratch, scratch_size, params);
   if (dp_size > 0) {
     have_result = 1;
     best_size = dp_size;
@@ -373,6 +424,7 @@ static size_t encode_block(uint8_t *dst, size_t dst_size,
 
   // Keep the smaller of the DP and the alternate greedy parse; both are the
   // same bitstream.
+  crushlzvn_regions r = crushlzvn_carve_optimal_alt(scratch);
   size_t alt_cap = alt_tmp_size_for();
   size_t alt_size = lzvn_encode_greedy_wide_buffer(r.alt_tmp, alt_cap, src, src_size,
                                                     CRUSHLZVN_GREEDY_NARROW_HASH_BITS, CRUSHLZVN_OPTIMAL_ALT_HASH_WIDTH,
@@ -384,6 +436,19 @@ static size_t encode_block(uint8_t *dst, size_t dst_size,
   }
 
   return finish_with_literal_fallback(dst, dst_size, src, src_size, have_result, best_size);
+}
+
+static size_t encode_block(uint8_t *dst, size_t dst_size,
+                           const uint8_t *src, size_t src_size,
+                           void *scratch, size_t scratch_size,
+                           const crushlzvn_encode_params *params)
+CRUSHLZVN_BLOCK_CONTRACT(crushlzvn_params_valid(params))
+{
+  if (params->strategy == CRUSHLZVN_STRATEGY_FAST)
+    return encode_block_fast(dst, dst_size, src, src_size, scratch, scratch_size, params);
+  if (params->strategy == CRUSHLZVN_STRATEGY_GREEDY)
+    return encode_block_greedy(dst, dst_size, src, src_size, scratch, scratch_size, params);
+  return encode_block_optimal(dst, dst_size, src, src_size, scratch, scratch_size, params);
 }
 
 size_t crushlzvn_encode_buffer_advanced(void *dst_v, size_t dst_size,
@@ -409,17 +474,18 @@ size_t crushlzvn_encode_buffer_advanced(void *dst_v, size_t dst_size,
   // The region below is carved from the params, not from the buffer, so a
   // caller who sized for one level and encoded at another would have it run
   // off the end. A NULL scratch is allocated here and carries no extent.
-  if (scratch && scratch_size < crushlzvn_scratch_size(params)) return 0;
+  size_t need = crushlzvn_scratch_size(params);
+  if (scratch && scratch_size < need) return 0;
 
   void *owned = NULL;
   if (!scratch) {
-    owned = malloc(crushlzvn_scratch_size(params));
+    owned = malloc(need);
     if (!owned) return 0;
     scratch = owned;
   }
 
   // Bounded above to one block, so one call is the whole encode.
-  size_t out = encode_block(dst, dst_size, src, src_size, scratch, params);
+  size_t out = encode_block(dst, dst_size, src, src_size, scratch, need, params);
 
   free(owned);
   return out;

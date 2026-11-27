@@ -151,20 +151,19 @@ static inline size_t lzvn_zopt_scratch_size(int32_t cand_capacity,
   return off;
 }
 
-// Must walk the same region order and sizes as lzvn_zopt_scratch_size.
-static inline void lzvn_zopt_scratch_init(lzvn_zopt_scratch *z,
+// Must walk the same region order and sizes as lzvn_zopt_scratch_size. The
+// arrays are carved from region, which keeps room for a header it does not
+// hold; z itself lives elsewhere. cand_capacity and hash_bits must already be
+// in the ranges lzvn_zopt_scratch_size clamps to, so both agree on the size.
+static inline void lzvn_zopt_scratch_init(lzvn_zopt_scratch *z, void *region,
                                           int32_t cand_capacity,
                                           int32_t hash_bits) {
-  if (cand_capacity < 1) cand_capacity = 1;
-  if (cand_capacity > LZVN_ZOPT_MAX_STORE_LIMIT) cand_capacity = LZVN_ZOPT_MAX_STORE_LIMIT;
-  if (hash_bits < LZVN_ZOPT_MIN_HASH_BITS) hash_bits = LZVN_ZOPT_MIN_HASH_BITS;
-  if (hash_bits > LZVN_ZOPT_MAX_HASH_BITS) hash_bits = LZVN_ZOPT_MAX_HASH_BITS;
   lzvn_zopt_region_counts c = lzvn_zopt_compute_region_counts(cand_capacity, hash_bits);
   z->cand_capacity = cand_capacity;
   z->max_tuples = (int32_t)c.n_tup;
   z->hash_bits = hash_bits;
 
-  uint8_t *base = (uint8_t *)z;
+  uint8_t *base = (uint8_t *)region;
   size_t off = lzvn_zopt_align_up(sizeof(lzvn_zopt_scratch));
   size_t region_start;
 

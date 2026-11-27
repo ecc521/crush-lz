@@ -185,7 +185,7 @@ static void check_case(const char *label, const unsigned char *src, int32_t n,
     g_failures++;
     return;
   }
-  lzvn_zopt_scratch_init(z, cand_capacity, LZVN_ZOPT_MIN_HASH_BITS);
+  lzvn_zopt_scratch_init(z, z, cand_capacity, LZVN_ZOPT_MIN_HASH_BITS);
 
   size_t pneed = lzvn_pareto_scratch_size(k_cap);
   lzvn_pareto_scratch *p = (lzvn_pareto_scratch *)malloc(pneed);
@@ -195,7 +195,7 @@ static void check_case(const char *label, const unsigned char *src, int32_t n,
     free(z);
     return;
   }
-  lzvn_pareto_scratch_init(p, k_cap);
+  lzvn_pareto_scratch_init(p, p, k_cap);
 
   for (int32_t i = 0; i < n; i++) {
     z->cand_count[i] = (uint16_t)g_cand_count[i];

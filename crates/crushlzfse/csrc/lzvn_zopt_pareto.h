@@ -63,16 +63,16 @@ static inline size_t lzvn_pareto_scratch_size(int32_t k_cap) {
   return off;
 }
 
-// Must walk the same region order and sizes as lzvn_pareto_scratch_size.
-static inline void lzvn_pareto_scratch_init(lzvn_pareto_scratch *p, int32_t k_cap) {
-  if (k_cap < 1) k_cap = 1;
-  if (k_cap > LZVN_PARETO_MAX_K) k_cap = LZVN_PARETO_MAX_K;
+// Must walk the same region order and sizes as lzvn_pareto_scratch_size. The
+// arrays are carved from region, as for lzvn_zopt_scratch_init. k_cap must
+// already be in [1, LZVN_PARETO_MAX_K].
+static inline void lzvn_pareto_scratch_init(lzvn_pareto_scratch *p, void *region, int32_t k_cap) {
   size_t n_pos = (size_t)LZVN_ZOPT_BLOCK_SIZE + 1;
   size_t n_slot = n_pos * (size_t)k_cap;
 
   p->k_cap = k_cap;
 
-  uint8_t *base = (uint8_t *)p;
+  uint8_t *base = (uint8_t *)region;
   size_t off = lzvn_zopt_align_up(sizeof(lzvn_pareto_scratch));
   size_t region_start;
 

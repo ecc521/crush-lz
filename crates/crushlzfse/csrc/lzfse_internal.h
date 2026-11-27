@@ -694,6 +694,69 @@ typedef struct {
   (__CPROVER_same_object((s)->dst, (s)->dst_begin) && \
    LZFSE_OFFSET((s)->dst) >= LZFSE_OFFSET((s)->dst_begin) && \
    LZFSE_OFFSET((s)->dst) <= LZFSE_OFFSET((s)->dst_end))
+//  The block invariant lzfse_encode_matches relies on: counts within the
+//  block arrays (n_literals leaves room for the padding and the 16-byte
+//  literal copies) and every stored L, M and D encodable. CBMC cannot use a
+//  quantifier over LZFSE_MATCHES_PER_BLOCK entries, so contracts state it at
+//  lzfse_proof_block_index, a ghost no code writes and every harness leaves
+//  nondeterministic: a contract proved for any value of it holds at every
+//  entry. frama/lzfse_encode_matches.py states it with \forall.
+extern uint32_t lzfse_proof_block_index;
+//  The LZFSE_ENCODE_MAX_*_VALUE limits, which are defined after the
+//  prototypes below that use these macros.
+#define LZFSE_ENCODE_LMD_OK(L, M, D) \
+  ((L) <= 315 && (M) <= 2359 && (D) <= 262139)
+#define LZFSE_ENCODE_BLOCK_OK(s) \
+  ((s)->n_matches <= LZFSE_MATCHES_PER_BLOCK && \
+   (s)->n_literals <= LZFSE_LITERALS_PER_BLOCK - 16 && \
+   (lzfse_proof_block_index >= (s)->n_matches || \
+    LZFSE_ENCODE_LMD_OK((s)->l_values[lzfse_proof_block_index], \
+                        (s)->m_values[lzfse_proof_block_index], \
+                        (s)->d_values[lzfse_proof_block_index])))
+//  A match push_match can split into encodable L, M, D: its distance,
+//  stated without a subtraction that could overflow.
+#define LZFSE_ENCODE_MATCH_D_OK(m) \
+  ((m)->pos >= 0 && (m)->ref <= (m)->pos && \
+   (m)->ref >= (m)->pos - 262139)
+//  The source the encoder reads: int32-representable like every offset,
+//  readable, outside the state, with the literal cursor inside it.
+//  lzfse_push_lmd's WP proof assumes the same.
+#define LZFSE_ENCODE_SRC_OK(s) \
+  ((s)->src_end >= 0 && (s)->src_end <= INT32_MAX - 16 && \
+   (s)->src_literal >= 0 && (s)->src_literal <= (s)->src_end && \
+   ((s)->src_end == 0 || ((s)->src != NULL && \
+     __CPROVER_r_ok((s)->src, (size_t)(s)->src_end) && \
+     !__CPROVER_same_object((s)->src, (s)))))
+//  A match that starts at or after the literal cursor and ends in the source.
+#define LZFSE_ENCODE_MATCH_FITS(s, m) \
+  ((m)->pos >= (s)->src_literal && (m)->pos <= (s)->src_end && \
+   (lzfse_offset)(m)->length <= (s)->src_end - (m)->pos)
+//  The literal cursor after a call that consumed `n` bytes: advanced on OK,
+//  unchanged on DST_FULL. No other status is returned.
+#define LZFSE_ENCODE_ADVANCES(r, s, n) \
+  (((r) == LZFSE_STATUS_OK && (s)->src_literal == __CPROVER_old((s)->src_literal) + (n)) || \
+   ((r) == LZFSE_STATUS_DST_FULL && (s)->src_literal == __CPROVER_old((s)->src_literal)))
+//  What lzfse_encode_matches needs besides the block: an output span, the
+//  optional stats words and the optional optimal scratch. The table
+//  search's ts_sym buffer is not stated: a contract that assigns the zopt
+//  object leaves ts_sym arbitrary, and CBMC cannot evaluate __CPROVER_rw_ok
+//  on it. COVERAGE.md records that requirement as open.
+#define LZFSE_ENCODE_DST_OK(s) \
+  ((s)->dst_begin != NULL && (s)->dst_end >= (s)->dst_begin && \
+   __CPROVER_w_ok((s)->dst_begin, (size_t)((s)->dst_end - (s)->dst_begin)) && \
+   (s)->dst >= (s)->dst_begin && (s)->dst <= (s)->dst_end)
+#define LZFSE_ENCODE_AUX_OK(s) \
+  (((s)->lmd_stats == NULL || \
+    __CPROVER_w_ok((s)->lmd_stats, LZFSE_LMD_STATS_WORDS * sizeof(uint32_t))) && \
+   ((s)->zopt == NULL || __CPROVER_rw_ok((s)->zopt, sizeof *(s)->zopt)))
+//  Only lzfse_encode_init and lzfse_encode_finish write the pending match,
+//  so every other encoder function keeps it and the caller of
+//  lzfse_encode_finish can discharge its requires after a strategy.
+#define LZFSE_ENCODE_KEEPS_AUX(s) \
+  ((s)->pending.pos == __CPROVER_old((s)->pending.pos) && \
+   (s)->pending.ref == __CPROVER_old((s)->pending.ref) && \
+   (s)->pending.length == __CPROVER_old((s)->pending.length) && \
+   LZFSE_ENCODE_AUX_OK(s))
 #define LZFSE_ENCODE_OUTPUT_FRAME(s) \
   LZFSE_ASSIGNS(__CPROVER_object_whole(s)) \
   LZFSE_ASSIGNS((s)->zopt != NULL: __CPROVER_object_whole((s)->zopt)) \
@@ -709,13 +772,19 @@ LZFSE_ENSURES(s->src_literal == 0);
 
 int lzfse_encode_base(lzfse_encoder_state *s)
 LZFSE_REQUIRES(__CPROVER_rw_ok(s, sizeof *s))
+LZFSE_REQUIRES(LZFSE_ENCODE_DST_OK(s))
+LZFSE_REQUIRES(LZFSE_ENCODE_SRC_OK(s))
+LZFSE_REQUIRES(LZFSE_ENCODE_AUX_OK(s))
+LZFSE_REQUIRES(LZFSE_ENCODE_BLOCK_OK(s))
 LZFSE_REQUIRES(LZFSE_ENCODE_DST_IN_RANGE(s))
 LZFSE_REQUIRES(s->src_literal >= 0 && s->src_literal <= s->src_end)
 LZFSE_ENCODE_OUTPUT_FRAME(s)
 LZFSE_ENSURES(LZFSE_ENCODE_STATUS(__CPROVER_return_value))
 LZFSE_ENSURES(LZFSE_ENCODE_KEEPS_BUFFERS(s))
 LZFSE_ENSURES(LZFSE_ENCODE_DST_IN_RANGE(s))
-LZFSE_ENSURES(s->src_literal >= 0 && s->src_literal <= s->src_end);
+LZFSE_ENSURES(s->src_literal >= 0 && s->src_literal <= s->src_end)
+LZFSE_ENSURES(LZFSE_ENCODE_BLOCK_OK(s))
+LZFSE_ENSURES(LZFSE_ENCODE_KEEPS_AUX(s));
 
 #ifndef ROW_HASH_TAG_PADDING
 #define ROW_HASH_TAG_PADDING 16
@@ -724,6 +793,10 @@ LZFSE_ENSURES(s->src_literal >= 0 && s->src_literal <= s->src_end);
 int crushlzfse_encode_base_lazy(lzfse_encoder_state *s, int hash_bits, int hash_width, int lookahead,
                                 int32_t *hist_pos, uint8_t *hist_tag, uint16_t *hist_cursor)
 LZFSE_REQUIRES(__CPROVER_rw_ok(s, sizeof *s))
+LZFSE_REQUIRES(LZFSE_ENCODE_DST_OK(s))
+LZFSE_REQUIRES(LZFSE_ENCODE_SRC_OK(s))
+LZFSE_REQUIRES(LZFSE_ENCODE_AUX_OK(s))
+LZFSE_REQUIRES(LZFSE_ENCODE_BLOCK_OK(s))
 LZFSE_ENCODE_OUTPUT_FRAME(s)
 LZFSE_REQUIRES(hash_bits >= 10 && hash_bits <= 16)
 LZFSE_REQUIRES(hash_width >= 1 && hash_width <= 32)
@@ -736,11 +809,17 @@ LZFSE_ASSIGNS(__CPROVER_object_whole(hist_pos), __CPROVER_object_whole(hist_tag)
 LZFSE_ENSURES(LZFSE_ENCODE_STATUS(__CPROVER_return_value))
 LZFSE_ENSURES(LZFSE_ENCODE_KEEPS_BUFFERS(s))
 LZFSE_ENSURES(LZFSE_ENCODE_DST_IN_RANGE(s))
-LZFSE_ENSURES(s->src_literal >= 0 && s->src_literal <= s->src_end);
+LZFSE_ENSURES(s->src_literal >= 0 && s->src_literal <= s->src_end)
+LZFSE_ENSURES(LZFSE_ENCODE_BLOCK_OK(s))
+LZFSE_ENSURES(LZFSE_ENCODE_KEEPS_AUX(s));
 
 int crushlzfse_encode_base_fast(lzfse_encoder_state *s, int hash_bits, int min_match, int skip_shift,
                                 int max_step, int long_table, int lazy, uint16_t *table, uint16_t *ltable)
 LZFSE_REQUIRES(__CPROVER_rw_ok(s, sizeof *s))
+LZFSE_REQUIRES(LZFSE_ENCODE_DST_OK(s))
+LZFSE_REQUIRES(LZFSE_ENCODE_SRC_OK(s))
+LZFSE_REQUIRES(LZFSE_ENCODE_AUX_OK(s))
+LZFSE_REQUIRES(LZFSE_ENCODE_BLOCK_OK(s))
 LZFSE_ENCODE_OUTPUT_FRAME(s)
 LZFSE_REQUIRES(hash_bits >= 10 && hash_bits <= 16)
 LZFSE_REQUIRES(min_match >= 4 && min_match <= (long_table || lazy ? 6 : 8))
@@ -755,7 +834,9 @@ LZFSE_ASSIGNS(ltable != NULL: __CPROVER_object_whole(ltable))
 LZFSE_ENSURES(LZFSE_ENCODE_STATUS(__CPROVER_return_value))
 LZFSE_ENSURES(LZFSE_ENCODE_KEEPS_BUFFERS(s))
 LZFSE_ENSURES(LZFSE_ENCODE_DST_IN_RANGE(s))
-LZFSE_ENSURES(s->src_literal >= 0 && s->src_literal <= s->src_end);
+LZFSE_ENSURES(s->src_literal >= 0 && s->src_literal <= s->src_end)
+LZFSE_ENSURES(LZFSE_ENCODE_BLOCK_OK(s))
+LZFSE_ENSURES(LZFSE_ENCODE_KEEPS_AUX(s));
 
 int lzfse_encode_finish(lzfse_encoder_state *s)
 LZFSE_REQUIRES(__CPROVER_rw_ok(s, sizeof *s))
@@ -763,6 +844,11 @@ LZFSE_ENCODE_OUTPUT_FRAME(s)
 LZFSE_REQUIRES(s->dst_begin != NULL && s->dst_end >= s->dst_begin && __CPROVER_w_ok(s->dst_begin, (size_t)(s->dst_end - s->dst_begin)))
 LZFSE_REQUIRES(s->dst >= s->dst_begin && s->dst <= s->dst_end)
 LZFSE_REQUIRES(s->src_literal >= 0 && s->src_literal <= s->src_end)
+LZFSE_REQUIRES(s->pending.length == 0 || LZFSE_ENCODE_MATCH_D_OK(&s->pending))
+LZFSE_REQUIRES(LZFSE_ENCODE_SRC_OK(s))
+LZFSE_REQUIRES(s->pending.length == 0 || LZFSE_ENCODE_MATCH_FITS(s, &s->pending))
+LZFSE_REQUIRES(LZFSE_ENCODE_AUX_OK(s))
+LZFSE_REQUIRES(LZFSE_ENCODE_BLOCK_OK(s))
 LZFSE_ENSURES(LZFSE_ENCODE_STATUS(__CPROVER_return_value))
 LZFSE_ENSURES(LZFSE_ENCODE_KEEPS_BUFFERS(s))
 LZFSE_ENSURES(LZFSE_ENCODE_DST_IN_RANGE(s));
@@ -791,15 +877,29 @@ int lzfse_encode_finish(lzfse_encoder_state *s);
 //  row of the FSE decoder tables is valid. Rows are carried across blocks
 //  because an underfull frequency table leaves earlier rows in place.
 //
-//  Table validity is an abstract predicate: the ghost lzfse_proof_tables_ok
-//  stands for "every row of all four tables is valid" (the two TABLE_OK
-//  macros below). It is set only after asserting them on zeroed tables (the
-//  public wrappers) or by a table builder's success, whose row validity the
-//  fse_*_table_coverage/preserve targets prove. The frame's assigns clause
-//  includes the actual builder writes to the tables. The literal, LMD and
-//  LZVN decoders do not write them. The frame proof never reads table
-//  contents, so it sees only the ghost.
-static int lzfse_proof_tables_ok;
+//  Table validity is stated for one row per table, at the ghost indices
+//  lzfse_proof_q_*. No codec code assigns them; every harness that reaches
+//  these contracts sets them to arbitrary values first, and a ghost does not
+//  steer the code, so a passing proof holds for every row. A clause on row q
+//  therefore stands for "every row valid", which is the form the literal and
+//  LMD proofs assume (frama/lzfse_frame_step_bridge.py). The clauses read
+//  the real table storage. The indices start at SIZE_MAX, which
+//  LZFSE_PROOF_TABLES_OK rejects: a harness that forgets to pick them makes
+//  its requires unsatisfiable, so its reachability goals fail.
+static size_t lzfse_proof_q_lit = SIZE_MAX, lzfse_proof_q_l = SIZE_MAX,
+              lzfse_proof_q_m = SIZE_MAX, lzfse_proof_q_d = SIZE_MAX;
+#define LZFSE_PROOF_PICK_TABLE_QUERIES()                                      \
+  do {                                                                        \
+    lzfse_proof_q_lit = nondet_size();                                       \
+    lzfse_proof_q_l = nondet_size();                                         \
+    lzfse_proof_q_m = nondet_size();                                         \
+    lzfse_proof_q_d = nondet_size();                                         \
+    __CPROVER_assume(lzfse_proof_q_lit != SIZE_MAX && lzfse_proof_q_l != SIZE_MAX && \
+                     lzfse_proof_q_m != SIZE_MAX && lzfse_proof_q_d != SIZE_MAX); \
+  } while (0)
+#define LZFSE_PROOF_TABLE_QUERIES_PICKED                                      \
+  (lzfse_proof_q_lit != SIZE_MAX && lzfse_proof_q_l != SIZE_MAX &&           \
+   lzfse_proof_q_m != SIZE_MAX && lzfse_proof_q_d != SIZE_MAX)
 #define LZFSE_PROOF_LITERAL_ROW_OK(e)                                         \
   (((e) & 0xff) <= 10 && ((e) >> 16) >= 0 &&                                 \
    (uint32_t)((e) >> 16) + (((uint32_t)1 << ((e) & 0xff)) - 1) <             \
@@ -812,41 +912,24 @@ static int lzfse_proof_tables_ok;
        (uint32_t)(nstates) &&                                                \
    (e).vbase >= 0 &&                                                         \
    (uint32_t)(e).vbase + (((uint32_t)1 << (e).value_bits) - 1) <= (vmax))
-#if defined(LZFSE_EXACT_FSE)
-//  In exact FSE mode (1024-state tables), zeroed-table validity is checked
-//  via an arbitrary symbolic entry query rather than 1408 quantifier expansions.
-//  lzfse_decoder_tables_zero and fse_*_table_valid separately prove full table validity.
-static inline int lzfse_proof_tables_zeroed(const lzfse_compressed_block_decoder_state *bs) {
-  size_t proof_lit = nondet_size();
-  size_t proof_lmd = nondet_size();
-  if (proof_lit < LZFSE_ENCODE_LITERAL_STATES && bs->literal_decoder[proof_lit] != 0)
-    return 0;
-  if (proof_lmd < sizeof(bs->lmd_decoder) / sizeof(bs->lmd_decoder[0])) {
-    fse_value_decoder_entry e = bs->lmd_decoder[proof_lmd];
-    if (e.total_bits != 0 || e.value_bits != 0 || e.delta != 0 || e.vbase != 0)
-      return 0;
-  }
-  return 1;
-}
-#define LZFSE_PROOF_LITERAL_TABLE_OK(bs, k) lzfse_proof_tables_zeroed(bs)
-#define LZFSE_PROOF_VALUE_TABLES_OK(bs, k) 1
-#else
-//  k makes each quantified variable unique within a function's clauses.
-#define LZFSE_PROOF_LITERAL_TABLE_OK(bs, k)                                   \
-  __CPROVER_forall { int lit##k; (0 <= lit##k &&                            \
-      lit##k < LZFSE_ENCODE_LITERAL_STATES) ==>                              \
-      LZFSE_PROOF_LITERAL_ROW_OK((bs)->literal_decoder[lit##k]) }
-#define LZFSE_PROOF_VALUE_REGION_OK(bs, q, off, n, extra, vmax)               \
-  __CPROVER_forall { int q; (0 <= q && q < (n)) ==>                          \
-      LZFSE_PROOF_VALUE_ROW_OK((bs)->lmd_decoder[(off) + q], n, extra, vmax) }
-#define LZFSE_PROOF_VALUE_TABLES_OK(bs, k)                                    \
-  (LZFSE_PROOF_VALUE_REGION_OK(bs, l##k, LZFSE_L_DECODER_OFFSET,            \
-                               LZFSE_ENCODE_L_STATES, 6, 315) &&            \
-   LZFSE_PROOF_VALUE_REGION_OK(bs, m##k, LZFSE_M_DECODER_OFFSET,            \
-                               LZFSE_ENCODE_M_STATES, 6, 2359) &&           \
-   LZFSE_PROOF_VALUE_REGION_OK(bs, d##k, LZFSE_D_DECODER_OFFSET,            \
-                               LZFSE_ENCODE_D_STATES, 8, 262139))
-#endif
+//  Row q of a table: t is its first entry.
+#define LZFSE_PROOF_LITERAL_QUERY_OK(t)                                       \
+  (lzfse_proof_q_lit >= LZFSE_ENCODE_LITERAL_STATES ||                       \
+   LZFSE_PROOF_LITERAL_ROW_OK((t)[lzfse_proof_q_lit]))
+#define LZFSE_PROOF_VALUE_QUERY_OK(t, q, nstates, extra, vmax)                \
+  ((q) >= (size_t)(nstates) || LZFSE_PROOF_VALUE_ROW_OK((t)[q], nstates, extra, vmax))
+#define LZFSE_PROOF_L_QUERY_OK(t)                                             \
+  LZFSE_PROOF_VALUE_QUERY_OK(t, lzfse_proof_q_l, LZFSE_ENCODE_L_STATES, 6, 315)
+#define LZFSE_PROOF_M_QUERY_OK(t)                                             \
+  LZFSE_PROOF_VALUE_QUERY_OK(t, lzfse_proof_q_m, LZFSE_ENCODE_M_STATES, 6, 2359)
+#define LZFSE_PROOF_D_QUERY_OK(t)                                             \
+  LZFSE_PROOF_VALUE_QUERY_OK(t, lzfse_proof_q_d, LZFSE_ENCODE_D_STATES, 8, 262139)
+#define LZFSE_PROOF_TABLES_OK(bs)                                             \
+  (LZFSE_PROOF_TABLE_QUERIES_PICKED &&                                       \
+   LZFSE_PROOF_LITERAL_QUERY_OK((bs)->literal_decoder) &&                    \
+   LZFSE_PROOF_L_QUERY_OK((bs)->lmd_decoder + LZFSE_L_DECODER_OFFSET) &&     \
+   LZFSE_PROOF_M_QUERY_OK((bs)->lmd_decoder + LZFSE_M_DECODER_OFFSET) &&     \
+   LZFSE_PROOF_D_QUERY_OK((bs)->lmd_decoder + LZFSE_D_DECODER_OFFSET))
 //  Buffers: src and dst each a readable/writable span of one object, the
 //  cursor inside it. Their spans may share an allocation but must be disjoint;
 //  the decoder state is a separate object.
@@ -899,6 +982,15 @@ static inline int lzfse_proof_tables_zeroed(const lzfse_compressed_block_decoder
 //  The complete state span is the exact outer write footprint. Using *s
 //  maintains typed struct assigns without creating untyped byte slices.
 #define LZFSE_PROOF_STATE_FOOTPRINT(s) *s
+//  x86-64 without BMI2 adds the hot-loop dispatcher's CPUID memo, private
+//  to lzfse_decode_base.c; a harness for that configuration defines these as
+//  ", lzfse_x86_bmi2_cached" and "() __CPROVER_assigns(lzfse_x86_bmi2_cached)".
+#ifndef LZFSE_PROOF_DECODE_EXTRA_TARGETS
+#define LZFSE_PROOF_DECODE_EXTRA_TARGETS
+#endif
+#ifndef LZFSE_PROOF_DECODE_EXTRA_ASSIGNS
+#define LZFSE_PROOF_DECODE_EXTRA_ASSIGNS()
+#endif
 #define LZFSE_PROOF_DECODER_RESUMABLE(s)                                      \
   (LZFSE_PROOF_DECODER_BUFFERS(s) &&                                        \
    ((s)->block_magic == LZFSE_NO_BLOCK_MAGIC ||                             \
@@ -916,9 +1008,10 @@ static inline int lzfse_proof_tables_zeroed(const lzfse_compressed_block_decoder
 int lzfse_decode(lzfse_decoder_state *s)
 LZFSE_REQUIRES(__CPROVER_rw_ok(s, sizeof *s))
 LZFSE_REQUIRES(LZFSE_PROOF_DECODER_RESUMABLE(s))
-LZFSE_REQUIRES(lzfse_proof_tables_ok == 1)
-LZFSE_ASSIGNS(LZFSE_PROOF_STATE_FOOTPRINT(s), lzfse_proof_tables_ok,
-              __CPROVER_object_upto(s->dst_begin, (size_t)(LZFSE_OFFSET(s->dst_end) - LZFSE_OFFSET(s->dst_begin))))
+LZFSE_REQUIRES(LZFSE_PROOF_TABLES_OK(&s->compressed_lzfse_block_state))
+LZFSE_ASSIGNS(LZFSE_PROOF_STATE_FOOTPRINT(s),
+              __CPROVER_object_upto(s->dst_begin, (size_t)(LZFSE_OFFSET(s->dst_end) - LZFSE_OFFSET(s->dst_begin)))
+              LZFSE_PROOF_DECODE_EXTRA_TARGETS)
 LZFSE_ENSURES(__CPROVER_return_value == LZFSE_STATUS_OK ||
               __CPROVER_return_value == LZFSE_STATUS_SRC_EMPTY ||
               __CPROVER_return_value == LZFSE_STATUS_DST_FULL ||
@@ -933,7 +1026,7 @@ LZFSE_ENSURES(LZFSE_OFFSET(s->src) >= LZFSE_OFFSET(LZFSE_OLD(s->src)))
 LZFSE_ENSURES(__CPROVER_return_value != LZFSE_STATUS_ERROR ==>
               LZFSE_PROOF_DECODER_RESUMABLE(s))
 LZFSE_ENSURES(__CPROVER_return_value != LZFSE_STATUS_ERROR ==>
-              lzfse_proof_tables_ok == 1)
+              LZFSE_PROOF_TABLES_OK(&s->compressed_lzfse_block_state))
 LZFSE_ENSURES(__CPROVER_return_value == LZFSE_STATUS_OK ==>
               s->end_of_stream == 1 && s->block_magic == LZFSE_NO_BLOCK_MAGIC);
 #else
@@ -955,51 +1048,6 @@ int lzfse_declared_len(const uint8_t *src, const uint8_t *src_end, size_t *out_l
 size_t lzvn_decode_buffer(void *__restrict dst, size_t dst_size,
                           const void *__restrict src, size_t src_size);
 
-/*! Greedy LZVN encode over a runtime hash_bits/hash_width table.
- * hist_pos/hist_value hold (1<<hash_bits)*hash_width entries each and
- * hist_cursor (1<<hash_bits), all caller-owned. Returns bytes written, or 0
- * if dst is too small. */
-#if defined(CRUSHLZVN_DISPATCH_PROOF)
-size_t lzvn_encode_greedy_wide_buffer(void *__restrict dst, size_t dst_size,
-                                      const void *__restrict src, size_t src_size,
-                                      int32_t hash_bits, int32_t hash_width,
-                                      int32_t *hist_pos, uint32_t *hist_value,
-                                      uint16_t *hist_cursor)
-LZFSE_REQUIRES(src != NULL && __CPROVER_r_ok(src, src_size))
-LZFSE_REQUIRES(dst != NULL && __CPROVER_w_ok(dst, dst_size))
-LZFSE_REQUIRES(!__CPROVER_same_object(src, dst))
-LZFSE_REQUIRES(hash_bits >= 10 && hash_bits <= 16)
-LZFSE_REQUIRES(hash_width >= 1 && hash_width <= 64)
-LZFSE_REQUIRES(__CPROVER_rw_ok(hist_pos, ((size_t)1 << hash_bits) * (size_t)hash_width * sizeof *hist_pos))
-LZFSE_REQUIRES(__CPROVER_rw_ok(hist_value, ((size_t)1 << hash_bits) * (size_t)hash_width * sizeof *hist_value))
-LZFSE_REQUIRES(__CPROVER_rw_ok(hist_cursor, ((size_t)1 << hash_bits) * sizeof *hist_cursor))
-LZFSE_REQUIRES(!__CPROVER_same_object(src, hist_pos) &&
-              !__CPROVER_same_object(src, hist_value) &&
-              !__CPROVER_same_object(src, hist_cursor))
-LZFSE_REQUIRES(CRUSHLZVN_PROOF_RANGES_DISJOINT(dst, dst_size,
-              hist_pos, ((size_t)1 << hash_bits) * (size_t)hash_width * sizeof *hist_pos))
-LZFSE_REQUIRES(CRUSHLZVN_PROOF_RANGES_DISJOINT(dst, dst_size,
-              hist_value, ((size_t)1 << hash_bits) * (size_t)hash_width * sizeof *hist_value))
-LZFSE_REQUIRES(CRUSHLZVN_PROOF_RANGES_DISJOINT(dst, dst_size,
-              hist_cursor, ((size_t)1 << hash_bits) * sizeof *hist_cursor))
-LZFSE_REQUIRES(CRUSHLZVN_PROOF_RANGES_DISJOINT(hist_pos,
-              ((size_t)1 << hash_bits) * (size_t)hash_width * sizeof *hist_pos,
-              hist_value, ((size_t)1 << hash_bits) * (size_t)hash_width * sizeof *hist_value))
-LZFSE_REQUIRES(CRUSHLZVN_PROOF_RANGES_DISJOINT(hist_pos,
-              ((size_t)1 << hash_bits) * (size_t)hash_width * sizeof *hist_pos,
-              hist_cursor, ((size_t)1 << hash_bits) * sizeof *hist_cursor))
-LZFSE_REQUIRES(CRUSHLZVN_PROOF_RANGES_DISJOINT(hist_value,
-              ((size_t)1 << hash_bits) * (size_t)hash_width * sizeof *hist_value,
-              hist_cursor, ((size_t)1 << hash_bits) * sizeof *hist_cursor))
-LZFSE_ASSIGNS(__CPROVER_object_upto(dst, dst_size))
-LZFSE_ENSURES(__CPROVER_return_value <= dst_size);
-#else
-size_t lzvn_encode_greedy_wide_buffer(void *__restrict dst, size_t dst_size,
-                                      const void *__restrict src, size_t src_size,
-                                      int32_t hash_bits, int32_t hash_width,
-                                      int32_t *hist_pos, uint32_t *hist_value,
-                                      uint16_t *hist_cursor);
-#endif
 
 /*! @abstract Signed offset in buffers, stored on either 32 or 64 bits. */
 #if defined(_M_AMD64) || defined(__x86_64__) || defined(__arm64__) || defined(__aarch64__) || defined(_M_ARM64)
@@ -1057,9 +1105,7 @@ LZFSE_INLINE uint64_t load8(const void *ptr) {
 
 /*! @abstract Store bytes to memory location DST. */
 LZFSE_INLINE void store2(void *ptr, uint16_t data) {
-#if defined(LZVN_PROOF) && defined(LZVN_FAST_COPY)
-  __CPROVER_assert(__CPROVER_w_ok(ptr, 2), "store2 write");
-#elif (defined(LZVN_PROOF) || defined(LZFSE_PROOF)) && !defined(LZFSE_COPY_PROOF)
+#if (defined(LZVN_PROOF) || defined(LZFSE_PROOF)) && !defined(LZFSE_COPY_PROOF)
   unsigned char *p = (unsigned char *)ptr;
   p[0] = (unsigned char)data;
   p[1] = (unsigned char)(data >> 8);
@@ -1069,9 +1115,7 @@ LZFSE_INLINE void store2(void *ptr, uint16_t data) {
 }
 
 LZFSE_INLINE void store4(void *ptr, uint32_t data) {
-#if defined(LZVN_PROOF) && defined(LZVN_FAST_COPY)
-  __CPROVER_assert(__CPROVER_w_ok(ptr, 4), "store4 write");
-#elif (defined(LZVN_PROOF) || defined(LZFSE_PROOF)) && !defined(LZFSE_COPY_PROOF)
+#if (defined(LZVN_PROOF) || defined(LZFSE_PROOF)) && !defined(LZFSE_COPY_PROOF)
   unsigned char *p = (unsigned char *)ptr;
   p[0] = (unsigned char)data;
   p[1] = (unsigned char)(data >> 8);
@@ -1083,9 +1127,7 @@ LZFSE_INLINE void store4(void *ptr, uint32_t data) {
 }
 
 LZFSE_INLINE void store8(void *ptr, uint64_t data) {
-#if defined(LZVN_PROOF) && defined(LZVN_FAST_COPY)
-  __CPROVER_assert(__CPROVER_w_ok(ptr, 8), "store8 write");
-#elif (defined(LZVN_PROOF) || defined(LZFSE_PROOF)) && !defined(LZFSE_COPY_PROOF)
+#if (defined(LZVN_PROOF) || defined(LZFSE_PROOF)) && !defined(LZFSE_COPY_PROOF)
   unsigned char *p = (unsigned char *)ptr;
   p[0] = (unsigned char)data;
   p[1] = (unsigned char)(data >> 8);
@@ -1172,7 +1214,7 @@ LZFSE_INLINE
 #endif
 uint32_t match_extend(const uint8_t *a, const uint8_t *b, uint32_t length, uint32_t max_length)
 #if defined(LZVN_PROOF) || defined(LZFSE_PROOF)
-__CPROVER_requires(length <= max_length && max_length <= 0xFFFFFFF0u)
+__CPROVER_requires(length <= max_length && max_length <= UINT32_MAX - 16)
 __CPROVER_requires(__CPROVER_r_ok(a, (size_t)max_length + 7))
 __CPROVER_requires(__CPROVER_r_ok(b, (size_t)max_length + 7))
 __CPROVER_assigns()
@@ -1184,7 +1226,13 @@ __CPROVER_ensures(__CPROVER_return_value >= length && __CPROVER_return_value <= 
   const uint32_t start = length;
 #endif
 #if defined(LZFSE_MATCH_EXTEND_SSE2)
-  while (length + 16 <= max_length) {
+  while (length + 16 <= max_length)
+#if defined(LZVN_PROOF) && !defined(LZFSE_PROOF)
+    __CPROVER_assigns(length)
+    __CPROVER_loop_invariant(length >= __CPROVER_loop_entry(length) && length <= max_length)
+    __CPROVER_decreases((size_t)max_length - length)
+#endif
+  {
     __m128i va = _mm_loadu_si128((const __m128i *)(const void *)(a + length));
     __m128i vb = _mm_loadu_si128((const __m128i *)(const void *)(b + length));
     uint32_t mask = (uint32_t)_mm_movemask_epi8(_mm_cmpeq_epi8(va, vb));
@@ -1193,7 +1241,13 @@ __CPROVER_ensures(__CPROVER_return_value >= length && __CPROVER_return_value <= 
     goto clamp;
   }
 #elif defined(LZFSE_MATCH_EXTEND_DUAL64)
-  while (length + 16 <= max_length) {
+  while (length + 16 <= max_length)
+#if defined(LZVN_PROOF) && !defined(LZFSE_PROOF)
+    __CPROVER_assigns(length)
+    __CPROVER_loop_invariant(length >= __CPROVER_loop_entry(length) && length <= max_length)
+    __CPROVER_decreases((size_t)max_length - length)
+#endif
+  {
     uint64_t lo = load8(a + length) ^ load8(b + length);
     uint64_t hi = load8(a + length + 8) ^ load8(b + length + 8);
     if (lo != 0) { length += (uint32_t)(__builtin_ctzll(lo) >> 3); goto clamp; }
@@ -1201,7 +1255,13 @@ __CPROVER_ensures(__CPROVER_return_value >= length && __CPROVER_return_value <= 
     length += 16;
   }
 #elif defined(LZFSE_MATCH_EXTEND_GENERIC_VEC)
-  while (length + 16 <= max_length) {
+  while (length + 16 <= max_length)
+#if defined(LZVN_PROOF) && !defined(LZFSE_PROOF)
+    __CPROVER_assigns(length)
+    __CPROVER_loop_invariant(length >= __CPROVER_loop_entry(length) && length <= max_length)
+    __CPROVER_decreases((size_t)max_length - length)
+#endif
+  {
     match_vec16 va, vb;
     memcpy(&va, a + length, 16);
     memcpy(&vb, b + length, 16);

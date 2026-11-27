@@ -52,3 +52,20 @@ void CAT(PFX, copy_fwd)(uint8_t *d, const uint8_t *s, uint32_t n)
 }
 
 const uint8_t *CAT(PFX, blend_table)(void) { return &zbm_blend_row[0][0]; }
+
+/* The DP's stay lookup over nvec vectors of candidates: the largest of the
+ * lanes' (match and index < npp ? index + 1 : 0), or-ed across vectors. */
+unsigned CAT(PFX, dp_match)(const uint16_t *cands, uint16_t npp, uint16_t p, int nvec)
+{
+    const uint16x8_t npp_vec = vdupq_n_u16(npp), pv = vdupq_n_u16(p);
+    uint16x8_t acc = vdupq_n_u16(0);
+    int j;
+
+    for(j = 0; j < nvec; ++j) {
+        const int b = 8 * j;
+        uint16x8_t act = vandq_u16(ZBM_V8U16(b + 1, b + 2, b + 3, b + 4, b + 5, b + 6, b + 7, b + 8),
+                                   vcltq_u16(ZBM_V8U16(b, b + 1, b + 2, b + 3, b + 4, b + 5, b + 6, b + 7), npp_vec));
+        acc = vorrq_u16(acc, vandq_u16(vceqq_u16(vld1q_u16(cands + b), pv), act));
+    }
+    return vmaxvq_u16(acc);
+}

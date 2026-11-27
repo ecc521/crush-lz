@@ -274,11 +274,48 @@ LZFSE_ENSURES(src_size + 12 > dst_size || src_size >= (size_t)INT32_MAX ? __CPRO
 // seed and stats are lzfse_encoder_state's chaining fields, either may be
 // NULL. *stats_valid is set when the stream returned is the LZFSE one stats
 // tallied, not an LZVN or raw fallback.
+#if defined(CRUSHLZFSE_DISPATCH_PROOF)
+#define CRUSHLZFSE_PARAMS_VALID(p) \
+  (((p)->strategy == CRUSHLZFSE_STRATEGY_FAST && fast_params_valid(p)) || \
+   ((p)->strategy == CRUSHLZFSE_STRATEGY_LAZY && lazy_params_valid(p)) || \
+   ((p)->strategy == CRUSHLZFSE_STRATEGY_OPTIMAL && optimal_params_valid(p)))
 static size_t encode_block(uint8_t *dst, size_t dst_size,
                            const uint8_t *src, size_t src_size,
                            void *scratch,
                            const crushlzfse_encode_params *params,
-                           const uint32_t *seed, uint32_t *stats, int *stats_valid) {
+                           const uint32_t *seed, uint32_t *stats, int *stats_valid)
+__CPROVER_requires(params != NULL && __CPROVER_r_ok(params, sizeof *params) && CRUSHLZFSE_PARAMS_VALID(params))
+__CPROVER_requires(src_size <= (size_t)LZFSE_ZOPT_BLOCK_SIZE)
+__CPROVER_requires(src_size == 0 || (src != NULL && __CPROVER_r_ok(src, src_size)))
+__CPROVER_requires(dst != NULL && dst_size > 0 && __CPROVER_w_ok(dst, dst_size))
+__CPROVER_requires(src == NULL || !__CPROVER_same_object(src, dst))
+__CPROVER_requires(scratch != NULL && __CPROVER_w_ok(scratch, crushlzfse_scratch_size(params)))
+__CPROVER_requires(!__CPROVER_same_object(scratch, params))
+__CPROVER_requires(src == NULL || !__CPROVER_same_object(scratch, src))
+__CPROVER_requires(!__CPROVER_same_object(scratch, dst))
+__CPROVER_requires(seed == NULL || (__CPROVER_r_ok(seed, LZFSE_LMD_STATS_WORDS * sizeof *seed) &&
+                                    !__CPROVER_same_object(seed, scratch)))
+__CPROVER_requires(stats == NULL || (__CPROVER_w_ok(stats, LZFSE_LMD_STATS_WORDS * sizeof *stats) &&
+                                     !__CPROVER_same_object(stats, scratch) &&
+                                     !__CPROVER_same_object(stats, dst) &&
+                                     (src == NULL || !__CPROVER_same_object(stats, src)) &&
+                                     (seed == NULL || !__CPROVER_same_object(stats, seed))))
+__CPROVER_requires(__CPROVER_w_ok(stats_valid, sizeof *stats_valid) &&
+                   !__CPROVER_same_object(stats_valid, scratch) &&
+                   (stats == NULL || !__CPROVER_same_object(stats_valid, stats)))
+__CPROVER_assigns(__CPROVER_object_upto(dst, dst_size))
+__CPROVER_assigns(__CPROVER_object_whole(scratch))
+__CPROVER_assigns(stats != NULL: __CPROVER_object_upto(stats, LZFSE_LMD_STATS_WORDS * sizeof *stats))
+__CPROVER_assigns(*stats_valid)
+__CPROVER_ensures(__CPROVER_return_value <= dst_size)
+#else
+static size_t encode_block(uint8_t *dst, size_t dst_size,
+                           const uint8_t *src, size_t src_size,
+                           void *scratch,
+                           const crushlzfse_encode_params *params,
+                           const uint32_t *seed, uint32_t *stats, int *stats_valid)
+#endif
+{
   uint8_t *scratch_bytes = (uint8_t *)scratch;
   lzfse_encoder_state *state = (lzfse_encoder_state *)scratch_bytes;
   // Only the fields ahead of the L/M/D and literal arrays: those are written
@@ -411,6 +448,9 @@ static size_t encode_checked(void *dst_v, size_t dst_size,
   if (src_size > (size_t)LZFSE_ZOPT_BLOCK_SIZE)
     return 0;
 
+  // No output can fit, so fail before running a strategy.
+  if (dst == NULL || dst_size == 0) return 0;
+
   // The region below is carved from the params, not from the buffer, so a
   // caller who sized for one level and encoded at another would have it run
   // off the end. A NULL scratch is allocated here and carries no extent.
@@ -541,9 +581,9 @@ __CPROVER_requires(out_len == NULL || src_size == 0 ||
                    LZFSE_DISJOINT_RANGES(out_len, sizeof *out_len, src_v, src_size))
 __CPROVER_requires(out_len == NULL || dst_size == 0 ||
                    LZFSE_DISJOINT_RANGES(out_len, sizeof *out_len, dst_v, dst_size))
-__CPROVER_assigns(lzfse_proof_tables_ok)
 __CPROVER_assigns(out_len != NULL: *out_len)
 __CPROVER_assigns(dst_size != 0: __CPROVER_object_upto(dst_v, dst_size))
+LZFSE_PROOF_DECODE_EXTRA_ASSIGNS()
 __CPROVER_ensures(__CPROVER_return_value == 0 ||
                   __CPROVER_return_value == CRUSHLZFSE_OUTPUT_TOO_SMALL ||
                   __CPROVER_return_value == CRUSHLZFSE_INVALID)
@@ -567,13 +607,6 @@ __CPROVER_ensures((__CPROVER_return_value == 0 ||
   lzfse_decoder_state *s = malloc(sizeof(*s));
   if (!s) return CRUSHLZFSE_INVALID;
   memset(s, 0, offsetof(lzfse_decoder_state, compressed_lzfse_block_state.literals));
-#ifdef LZFSE_PROOF
-  // Zeroed rows are valid rows; this is where the table ghost starts.
-  __CPROVER_assert(LZFSE_PROOF_LITERAL_TABLE_OK(&s->compressed_lzfse_block_state, _z) &&
-                       LZFSE_PROOF_VALUE_TABLES_OK(&s->compressed_lzfse_block_state, _z),
-                   "zeroed decoder tables are valid");
-  lzfse_proof_tables_ok = 1;
-#endif
   s->src = src;
   s->src_begin = src;
   s->src_end = src + src_size;

@@ -627,7 +627,7 @@ typedef fse_in_stream32 fse_in_stream;
 #endif
 FSE_INLINE int fse_in_flush_next(fse_in_stream *s, const uint8_t **pbuf,
                                  const uint8_t *buf_start, uint64_t *next)
-#if defined(LZFSE_EXACT_FSE) && FSE_LOOKAHEAD_REFILL
+#if defined(LZFSE_EXACT_FSE)
 __CPROVER_requires(__CPROVER_rw_ok(s, sizeof *s))
 __CPROVER_requires(__CPROVER_rw_ok(pbuf, sizeof *pbuf))
 __CPROVER_requires(__CPROVER_rw_ok(next, sizeof *next))
