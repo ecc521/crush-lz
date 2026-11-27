@@ -3,6 +3,7 @@
 
   replay.py run [--work DIR] [--budget GIB] [--only cbmc,mutants,frama,checks] [NAME...]
   replay.py collect [--work DIR] --out harness/proofs/results-DATE.json
+  replay.py self-test
 
 `run` starts each CBMC target, CBMC mutant and Frama-C script in its own
 Docker container with a memory cap, keeping the sum of the caps under the
@@ -14,11 +15,15 @@ wrapper equivalence (proof image). A CBMC target or mutant killed at its cap is
 retried at the next size in
 MEMORY_LADDER. `collect` classifies the logs (pass, fail, timeout, oom,
 error), counts properties, goals and reachability witnesses, and records
-the git commit, the proof tree hash and tool versions.
+the git commit, the proof tree hash and tool versions. A CBMC target passes
+only if main verification, reachability, branch coverage and run.sh's exit
+status all pass; `failed_gates` names the gates that did not.
+`self-test` checks that classification on synthetic logs.
 """
 import argparse
 import concurrent.futures
 import datetime
+import hashlib
 import json
 import os
 import platform
@@ -34,6 +39,7 @@ sys.path.insert(0, str(ROOT / 'harness/proofs/frama'))
 sys.path.insert(0, str(ROOT / 'harness/proofs'))
 from wp_common import tree_hash, unproved_goals  # noqa: E402
 from inventory import inventory  # noqa: E402
+from registry import classify, IN_PROGRESS  # noqa: E402
 
 CBMC_IMAGE = 'crushlz-proofs:6.11.0'
 FRAMA_IMAGE = 'crushlz-frama-period:bookworm'
@@ -41,7 +47,7 @@ DEFAULT_GIB = 6
 MEMORY_LADDER = (6, 16, 32, 48)
 # Starting caps for targets known to need more than the default.
 CBMC_GIB = {
-    'lzvn_decode_threaded': 48, 'lzvn_encode_greedy_wide': 48,
+    'lzvn_decode_threaded': 48,
     'lzvn_encode_greedy_wide_native': 48, 'lzfse_decode_frame': 16,
     'lz4_decode_block': 16, 'fse_literal_table_valid': 16,
     'fse_literal_table_preserve': 16, 'fse_literal_table_preserve_frame': 16,
@@ -87,12 +93,14 @@ def mutant_names():
 
 
 def frama_jobs():
+    """(key, script, args) for each proof and in-progress script in
+    frama/registry.py, which refuses an unlisted file."""
+    groups = classify(ROOT / 'harness/proofs/frama')
     jobs = []
-    for script in sorted((ROOT / 'harness/proofs/frama').glob('*.py')):
-        if script.name == 'wp_common.py':
-            continue
+    for name in sorted(n for n, g in groups.items() if g in ('proof', 'in_progress')):
+        script = ROOT / 'harness/proofs/frama' / name
         args = ['--mutants'] if "'--mutants'" in script.read_text() else []
-        jobs.append((script.name, script.name, args))
+        jobs.append((name, name, args))
     for key, args in FRAMA_EXTRA.items():
         jobs.append((key, key.split('#')[0], args))
     return jobs
@@ -175,7 +183,7 @@ def run(args):
         kind, name, gib = job
         container = PREFIX + re.sub(r'[^a-zA-Z0-9_.-]', '_', f'{kind}-{name}')
         while True:
-            gib = min(gib, args.budget)
+            gib = min(gib, args.budget, args.max_gib or gib)
             budget.take(gib)
             try:
                 if kind == 'check':
@@ -203,7 +211,9 @@ def run(args):
             record(kind, name, result)
             if kind == 'check':
                 (ROOT / work / '_driver' / f'check.{name}.log').write_text(result['output'])
-            bigger = [g for g in MEMORY_LADDER if g > gib and g <= args.budget]
+            limit = min(args.budget, args.max_gib or args.budget)
+            bigger = sorted({g for g in MEMORY_LADDER if gib < g <= limit} |
+                            ({limit} if args.max_gib and limit > gib else set()))
             if kind not in ('proof', 'mutant') or not killed or not bigger:
                 return
             gib = bigger[0]
@@ -216,9 +226,9 @@ def mutant_rejection(goals):
     verdicts = [v for vs in goals.values() for v in vs]
     if 'Invalid' in verdicts:
         return 'invalid'
-    if any(v in ('Unknown', 'Failed') for v in verdicts):
+    if 'Unknown' in verdicts:
         return 'prover unknown'
-    return 'timeout only'
+    return 'smoke test' if verdicts else 'none'
 
 
 def cbmc_status(log, exit_file):
@@ -239,40 +249,80 @@ def cbmc_status(log, exit_file):
     return 'error', total, failed
 
 
+def coverage_gate(path):
+    """None if the coverage report at PATH passes, else why it fails.
+
+    Mirrors run.sh coverage(): every goal line must be covered or
+    allowlisted, and the summary must be present with no uncovered goal.
+    """
+    if not path.exists():
+        return 'no coverage report (gate not run)'
+    lines = path.read_text(errors='replace').splitlines()
+    bad = [l for l in lines if not l.startswith(('covered ', 'allowlisted ', 'summary: '))]
+    summary = [l for l in lines if l.startswith('summary: ')]
+    m = re.search(r', (\d+) uncovered,', summary[-1]) if summary else None
+    if bad:
+        return '; '.join(l.strip() for l in bad[:5]) + (f' (+{len(bad) - 5} more)' if len(bad) > 5 else '')
+    if not m or m.group(1) != '0':
+        return 'coverage summary missing or reports uncovered goals'
+    return None
+
+
+def proof_entry(work, name, rel):
+    """Classify one CBMC target. A target passes only if every gate run.sh
+    applies passed: main verification, reachability, branch coverage, and
+    the runner's own exit status (which also covers the source snapshot
+    check)."""
+    status, total, failed = cbmc_status(work / f'{name}.log', work / f'{name}.exit')
+    entry = dict(name=name, status=status, properties=total, failed=failed,
+                 log=f'{rel}/{name}.log')
+    driver = work / '_driver' / f'proof.{name}.json'
+    d = json.loads(driver.read_text()) if driver.exists() else None
+    if d:
+        entry.update(memory_gib=d['memory_gib'], wall_seconds=d['wall_seconds'])
+    if status == 'pass':
+        gates = []
+        r_status, _, _ = cbmc_status(work / f'{name}.reach.log', work / f'{name}.reach.exit')
+        reach = work / f'{name}.reach.log'
+        text = reach.read_text(errors='replace') if reach.exists() else ''
+        witnessed = len(re.findall(r'reachable: .*: FAILURE$', text, re.M))
+        unwitnessed = len(re.findall(r'reachable: .*: SUCCESS$', text, re.M))
+        entry.update(reachability_goals=witnessed + unwitnessed,
+                     reachability_witnessed=witnessed)
+        if r_status != 'fail' or unwitnessed or not witnessed:
+            gates.append(('reachability', f'{witnessed} witnessed, {unwitnessed} unwitnessed, '
+                                          f'reach log {r_status}'))
+        why = coverage_gate(work / f'{name}.coverage.txt')
+        if why:
+            gates.append(('coverage', why))
+        if d is None:
+            gates.append(('runner', 'no driver record, so run.sh exit status is unknown'))
+        elif d['rc'] != 0:
+            gates.append(('runner', f'run.sh exited {d["rc"]}'))
+        if gates:
+            entry['status'] = 'fail'
+            entry['failed_gates'] = [g for g, _ in gates]
+            entry['gate_failures'] = [f'{g}: {w}' for g, w in gates]
+        if (work / f'{name}.configuration.txt').exists():
+            entry['configuration'] = (work / f'{name}.configuration.txt').read_text().splitlines()
+        goto = work / f'{name}.goto'
+        if goto.exists():
+            h = hashlib.sha256()
+            with goto.open('rb') as f:
+                for chunk in iter(lambda: f.read(1 << 20), b''):
+                    h.update(chunk)
+            entry['goto_sha256'] = h.hexdigest()
+    elif status == 'fail':
+        text = (work / f'{name}.log').read_text(errors='replace')
+        entry['failed_gates'] = ['verification']
+        entry['failed_properties'] = re.findall(r'^\[(\S+)\] (.*): FAILURE$', text, re.M)[:20]
+    return entry
+
+
 def collect(args):
     work = ROOT / args.work
     inv = inventory(ROOT, with_results=False)
-    proofs = []
-    for t in inv['targets']:
-        name = t['name']
-        status, total, failed = cbmc_status(work / f'{name}.log', work / f'{name}.exit')
-        entry = dict(name=name, status=status, properties=total, failed=failed,
-                     log=f'{args.work}/{name}.log')
-        driver = work / '_driver' / f'proof.{name}.json'
-        if driver.exists():
-            d = json.loads(driver.read_text())
-            entry.update(memory_gib=d['memory_gib'], wall_seconds=d['wall_seconds'])
-        if status == 'pass':
-            r_status, r_total, r_failed = cbmc_status(work / f'{name}.reach.log',
-                                                      work / f'{name}.reach.exit')
-            reach = (work / f'{name}.reach.log')
-            text = reach.read_text(errors='replace') if reach.exists() else ''
-            witnessed = len(re.findall(r'reachable: .*: FAILURE$', text, re.M))
-            unwitnessed = len(re.findall(r'reachable: .*: SUCCESS$', text, re.M))
-            entry.update(reachability_goals=witnessed + unwitnessed,
-                         reachability_witnessed=witnessed)
-            if r_status not in ('fail',) or unwitnessed or not witnessed:
-                entry['status'] = 'reachability-incomplete'
-            if (work / f'{name}.configuration.txt').exists():
-                entry['configuration'] = (work / f'{name}.configuration.txt').read_text().splitlines()
-            goto = work / f'{name}.goto'
-            if goto.exists():
-                entry['goto_sha256'] = subprocess.run(['shasum', '-a', '256', str(goto)],
-                                                      capture_output=True, text=True).stdout.split()[0]
-        if status == 'fail':
-            text = (work / f'{name}.log').read_text(errors='replace')
-            entry['failed_properties'] = re.findall(r'^\[(\S+)\] (.*): FAILURE$', text, re.M)[:20]
-        proofs.append(entry)
+    proofs = [proof_entry(work, t['name'], args.work) for t in inv['targets']]
     mutants = []
     for name, proof, _, _ in mutant_names():
         log = work / f'mutant_{name}' / f'{proof}.log'
@@ -300,10 +350,12 @@ def collect(args):
         for r in own:
             done, total = map(int, r['goal_counts'][0]) if r['goal_counts'] else (None, None)
             ok = (done == total) if r['expected_success'] else (done is not None and done < total)
+            ok = ok and not r.get('gate_failures')
             log = ROOT / r['evidence'].replace('/work/', '', 1).replace('.evidence.json', '.log')
             goals = unproved_goals(log.read_text()) if log.exists() else {}
             runs.append(dict(name=r['name'], expected=r['expected_success'], proved=done, goals=total,
                              ok=ok, tree_sha256=r['tree_sha256'], wp_timeout=r['wp_timeout'],
+                             gate_failures=r.get('gate_failures') or [],
                              **({} if r['expected_success'] else
                                 {'rejected_by': mutant_rejection(goals),
                                  'unproved_goals': len(goals)})))
@@ -311,9 +363,12 @@ def collect(args):
                   'oom' if d['oom_killed'] else 'pass' if d['rc'] == 0 and runs and
                   all(r['ok'] for r in runs) else 'fail')
         entry = dict(script=key, args=extra, status=status, runs=runs)
+        if script in IN_PROGRESS:
+            # Reported, never counted as a pass or a failure.
+            entry.update(status='in-progress', outcome=status, note=IN_PROGRESS[script])
         if d:
             entry.update(memory_gib=d['memory_gib'], wall_seconds=d['wall_seconds'])
-            if status == 'fail':
+            if status != 'pass':
                 entry['tail'] = d['output'][-1500:]
         frama.append(entry)
     checks = []
@@ -347,6 +402,20 @@ def collect(args):
                 key = r['rejected_by'] if r['ok'] else 'survived'
                 rejected[key] = rejected.get(key, 0) + 1
     summary['frama_mutants'] = rejected
+    # Solver-free gates (gates/README.md), run on the same tree.
+    gates = {}
+    for name, cmd in (('body_match', [sys.executable, str(ROOT / 'harness/proofs/gates/body_match.py'),
+                                      '--json', str(ROOT / 'harness/build/gates/body_match.json')]),
+                      ('inventory_static', [sys.executable, str(ROOT / 'harness/proofs/inventory.py'),
+                                            '--strict-static']),
+                      ('ghost_generalization_self_test',
+                       [sys.executable, str(ROOT / 'harness/proofs/frama/ghost_generalization.py'),
+                        '--self-test']),
+                      ('ghost_generalization',
+                       [sys.executable, str(ROOT / 'harness/proofs/frama/ghost_generalization.py')])):
+        rc = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode
+        gates[name] = 'pass' if rc == 0 else 'fail'
+    summary['gates'] = gates
     result = dict(date=datetime.date.today().isoformat(), commit=commit,
                   tree_sha256=tree_hash(ROOT), worktree_changes=dirty,
                   toolchain=dict(cbmc=version(['cbmc', '--version'], CBMC_IMAGE),
@@ -354,12 +423,57 @@ def collect(args):
                                  platform=f'docker linux/{platform.machine()}, LP64 little-endian'),
                   char_signedness=CHAR_SIGNEDNESS,
                   work=args.work, summary=summary, proofs=proofs, mutants=mutants,
-                  frama=frama, checks=checks,
+                  frama=frama, checks=checks, gates=gates,
                   note='Logs and GOTO files are local ignored build artifacts under work. '
                        'tree_sha256 covers crates/*/csrc and the proof programs under '
                        'harness/proofs (see frama/wp_common.py tree_hash).')
     Path(args.out).write_text(json.dumps(result, indent=1) + '\n')
     print(json.dumps(summary))
+
+
+def self_test(_args):
+    """Known positive and negatives for proof_entry, on synthetic logs."""
+    import tempfile
+    ok_log = '** 0 of 10 failed (1 iterations)\nVERIFICATION SUCCESSFUL\n'
+    reach_log = '[harness.reachable.1] line 9 reachable: ok: FAILURE\n** 1 of 1 failed\nVERIFICATION FAILED\n'
+    covered = ('covered     crates/x/csrc/a.c:f:3:true  g\n'
+               'summary: 1 goals in scope, 1 covered, 0 uncovered, 0 allowlisted; 0 instrumentation keys ignored\n')
+    uncovered = ('covered     crates/x/csrc/a.c:f:3:true  g\n'
+                 'UNCOVERED   crates/x/csrc/a.c:f:3:false  g\n'
+                 'summary: 2 goals in scope, 1 covered, 1 uncovered, 0 allowlisted; 0 instrumentation keys ignored\n')
+    stale = covered.replace('summary', 'STALE       crates/x/csrc/a.c:f:9:false (allowlisted but covered or absent)\nsummary')
+    cases = [  # name, files, driver rc, expected status, expected failed gate
+        ('all_pass', dict(log=ok_log, reach=reach_log, cov=covered), 0, 'pass', None),
+        ('coverage_uncovered', dict(log=ok_log, reach=reach_log, cov=uncovered), 1, 'fail', 'coverage'),
+        ('coverage_stale', dict(log=ok_log, reach=reach_log, cov=stale), 1, 'fail', 'coverage'),
+        ('coverage_incomplete', dict(log=ok_log, reach=reach_log,
+                                     cov='coverage run incomplete (exit 137)\n'), 1, 'fail', 'coverage'),
+        ('coverage_missing', dict(log=ok_log, reach=reach_log), 0, 'fail', 'coverage'),
+        ('reach_unwitnessed', dict(log=ok_log, reach=reach_log.replace('FAILURE', 'SUCCESS'),
+                                   cov=covered), 1, 'fail', 'reachability'),
+        ('runner_nonzero', dict(log=ok_log, reach=reach_log, cov=covered), 1, 'fail', 'runner'),
+        ('no_driver', dict(log=ok_log, reach=reach_log, cov=covered), None, 'fail', 'runner'),
+        ('main_fail', dict(log='** 1 of 10 failed\nVERIFICATION FAILED\n'), 1, 'fail', 'verification'),
+    ]
+    errors = []
+    with tempfile.TemporaryDirectory() as tmp:
+        work = Path(tmp)
+        (work / '_driver').mkdir()
+        for name, files, rc, want, gate in cases:
+            for key, suffix in (('log', 'log'), ('reach', 'reach.log'), ('cov', 'coverage.txt')):
+                if key in files:
+                    (work / f'{name}.{suffix}').write_text(files[key])
+            if rc is not None:
+                (work / '_driver' / f'proof.{name}.json').write_text(json.dumps(
+                    dict(rc=rc, memory_gib=6, wall_seconds=1)))
+            e = proof_entry(work, name, 'w')
+            if e['status'] != want or (gate and gate not in e.get('failed_gates', [])):
+                errors.append(f'{name}: got {e["status"]} {e.get("failed_gates")}, want {want} {gate}')
+    for e in errors:
+        print('FAIL', e)
+    if errors:
+        sys.exit(1)
+    print(f'replay.py self-test: {len(cases)} cases ok')
 
 
 def main():
@@ -374,12 +488,14 @@ def main():
     r.add_argument('--exclude', default='', help='comma-separated job names')
     r.add_argument('--cbmc-timeout', type=int, default=CBMC_TIMEOUT_MIN, help='minutes per cbmc run')
     r.add_argument('--gib', type=int, help='starting memory cap for every job')
+    r.add_argument('--max-gib', type=int, help='no container cap above this, retries included')
     r.add_argument('names', nargs='*')
     c = sub.add_parser('collect')
     c.add_argument('--work', default='harness/build/proofs-replay')
     c.add_argument('--out', required=True)
+    sub.add_parser('self-test')
     args = parser.parse_args()
-    run(args) if args.action == 'run' else collect(args)
+    dict(run=run, collect=collect)[args.action](args) if args.action != 'self-test' else self_test(args)
 
 
 if __name__ == '__main__':

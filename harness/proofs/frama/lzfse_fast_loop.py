@@ -29,7 +29,7 @@ def generate(source):
     rep = (uint32_t)(mpos - mref);''', 1)
     no_match = '    if (len == 0) {'
     assert body.count(no_match) == 1
-    body = body.replace(no_match, no_match + '\n      const lzfse_offset before_step = ip;', 1)
+    body = body.replace(no_match, no_match + '\n      //@ ghost lzfse_offset before_step = ip;', 1)
     branch_end = '      continue;'
     assert body.count(branch_end) == 1
     body = body.replace(branch_end, r'''      /*@ assert ip > before_step; */
@@ -60,6 +60,7 @@ def generate(source):
     requires long_table == 0 || long_table == 1;
     requires lazy == 0 || lazy == 1;
     requires \valid_read(s->src + (0 .. s->src_end-1));
+    requires s->src_end == 0 ==> s->src == \null || \object_pointer(s->src);
     requires \valid(table + (0 .. (1<<hash_bits)-1));
     requires !long_table || \valid(ltable + (0 .. (1<<hash_bits)-1));
     requires \separated(s, s->src + (0 .. s->src_end-1),
@@ -130,6 +131,7 @@ void crushlzfse_fast_index_match(const uint8_t *src,lzfse_offset mpos,
   uint16_t *table,uint16_t *ltable,int long_table);
 
 /*@ requires 0 <= anchor <= *ip <= s->src_end + 64;
+    requires anchor == s->src_literal;
     requires 1 <= probed <= 2;
     requires 1 <= skip_shift <= 31;
     requires probed <= max_stride <= 64;
@@ -143,9 +145,9 @@ void crushlzfse_fast_index_match(const uint8_t *src,lzfse_offset mpos,
 int crushlzfse_fast_skip(lzfse_encoder_state *s, lzfse_offset anchor, lzfse_offset *ip,
                          int probed, int skip_shift, lzfse_offset max_stride);
 
-/*@ requires 0 <= anchor <= mpos;
+/*@ requires 0 <= anchor <= mpos && anchor == s->src_literal && mpos - anchor <= 0xffffffff;
     requires len >= 4 && mpos + len <= s->src_end - 8;
-    requires 0 <= mpos - (lzfse_offset)rep;
+    requires 1 <= rep && rep <= 262139 && 0 <= mpos - (lzfse_offset)rep;
     requires \valid(s);
     assigns s->src_literal;
     ensures \result == 0 || \result == -2;
@@ -165,16 +167,18 @@ def main():
     source = (root / 'crates/crushlzfse/csrc/lzfse_encode_base.c').read_text()
     output = root / 'harness/build/proofs-frama-lzfse-fast-loop'
     output.mkdir(parents=True, exist_ok=True)
+    transformed = {'crushlzfse_encode_base_fast_impl':
+                   'the empty asm register hint on prime is removed; generate() asserts it occurs once'}
     verify('fast_loop', generate(source), output, ['crushlzfse_encode_base_fast_impl'], 20,
-           split=False)
+           split=False, transformed=transformed)
     if args.mutants:
         old = 'if (crushlzfse_fast_skip(s, anchor, &ip, probed, skip_shift, max_stride) != LZFSE_STATUS_OK) goto fail;'
         assert source.count(old) == 1
         generated = generate(source)
         assert generated.count(old) == 1
-        verify('fast_no_progress', generated.replace(old, 'ip = before_step;'),
+        verify('fast_no_progress', generated.replace(old, ';'),
                output, ['crushlzfse_encode_base_fast_impl'], 10, False,
-               split=False, timeout=5, parallelism=2)
+               split=False, timeout=5, parallelism=2, transformed=transformed)
 
 
 if __name__ == '__main__':

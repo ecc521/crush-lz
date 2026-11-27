@@ -33,10 +33,16 @@ void harness(void)
         __CPROVER_assert(__CPROVER_w_ok(state->dp_cand,
                             sizeof(uint16_t) * ZBM_MAX_BITMAP_COUNT * (size_t)n),
                           "candidate table fits scratch");
-        if(params.strategy == CRUSHLZBITMAP_STRATEGY_DP)
+        if(params.strategy == CRUSHLZBITMAP_STRATEGY_DP) {
             __CPROVER_assert(__CPROVER_w_ok(state->dp_parent,
                                 ZBM_MAX_BITMAP_COUNT * (size_t)n), "DP parent table fits scratch");
-        else {
+            __CPROVER_assert(__CPROVER_r_ok(state->dp_cand,
+                                sizeof(uint16_t) * (ZBM_MAX_BITMAP_COUNT * (size_t)n + ZBM_DP_CAND_PAD)),
+                              "row loads past the candidate table stay in scratch");
+            __CPROVER_assert((uint8_t *)state->dp_parent >=
+                                (uint8_t *)(state->dp_cand + ZBM_MAX_BITMAP_COUNT * (size_t)n + ZBM_DP_CAND_PAD),
+                              "parent table after the padded candidate table");
+        } else {
             __CPROVER_assert(__CPROVER_w_ok(state->beam_trace,
                                 sizeof(struct zbm_beam_trace) * ZBM_MAX_BITMAP_COUNT *
                                 (size_t)params.p.beam.beam_width), "beam trace fits scratch");

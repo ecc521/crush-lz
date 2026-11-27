@@ -26,7 +26,7 @@ MODELS=r'''
     requires -7<=bits<=0;
     requires \base_addr(*buf)==\base_addr(start);
     requires 0<=*buf-start<=PTRDIFF_MAX;
-    requires \valid_read(start+(0 .. *buf-start-1));
+    requires \object_pointer(start) && \valid_read(start+(0 .. *buf-start-1));
     requires \separated(in,buf,start+(0 .. *buf-start-1));
     requires \base_addr(in)!=\base_addr(buf) && \base_addr(in)!=\base_addr(start) &&
       \base_addr(buf)!=\base_addr(start);
@@ -162,18 +162,19 @@ def generate(source,internal,fse,arm=False):
     b=source.index('static LZFSE_HOT_ATTR __attribute__((noinline)) int',a)
     body=source[a:b]
     body=re.sub(r'#ifdef LZFSE_PROOF\n.*?#endif\n','',body,flags=re.S)
-    body=body.replace('  uint8_t *lp = bs->literals;','  const uint8_t *const buf_initial=buf;\n  uint8_t *lp = bs->literals;',1)
+    body=body.replace('  uint8_t *lp = bs->literals;','  /*@ ghost const uint8_t *buf_initial=buf; */\n  uint8_t *lp = bs->literals;',1)
     body=body.replace('    for (; lp < lp_safe;',loop(True)+'    for (; lp < lp_safe;',1)
     body=body.replace('  for (; lp < lp_end;',loop(False)+'  for (; lp < lp_end;',1)
-    for old,new in [('fse_in_init','proof_fse_init'),('fse_in_flush_next','proof_fse_flush_next'),
-                    ('fse_in_flush64_unchecked','proof_fse_flush_unchecked'),('fse_decode_u32','proof_fse_decode'),
-                    ('load8','proof_load8'),('store4','proof_store4'),('memset','proof_memset')]:
-        body=re.sub(r'\b'+old+r'\b',new,body)
+    # Callees become their models by macro, so the body text stays shipping.
+    renames=''.join('#define %s %s\n'%pair for pair in [
+        ('fse_in_init','proof_fse_init'),('fse_in_flush_next','proof_fse_flush_next'),
+        ('fse_in_flush64_unchecked','proof_fse_flush_unchecked'),('fse_decode_u32','proof_fse_decode'),
+        ('load8','proof_load8'),('store4','proof_store4'),('memset','proof_memset')])
     return '#define LZFSE_DECODE_COPY_MARGIN '+('64' if arm else '32')+'\n#include <stdint.h>\n#include <stddef.h>\n#include <limits.h>\n'+native_types(internal,fse)+MODELS+'''\n#undef FSE_LOOKAHEAD_REFILL
 #define FSE_LOOKAHEAD_REFILL '''+('1' if arm else '0')+'''
 #define LZFSE_HOT(x) proof_##x
 #define LZFSE_HOT_ATTR
-'''+CONTRACT+body
+'''+renames+CONTRACT+body
 
 def main():
     parser=argparse.ArgumentParser()
@@ -195,6 +196,10 @@ def main():
                               'if (safe_bytes > literal_bytes + LZFSE_DECODE_COPY_MARGIN)'),
             'excess_bulk_groups':('size_t safe_groups = (size_t)(buf - buf_start) / 8;',
                                   'size_t safe_groups = (size_t)(buf - buf_start) / 4;'),
+            'no_init_check':('if (fse_in_init(&in, header1->literal_bits, &buf, buf_start) != 0)\n    return -1;',
+                             'fse_in_init(&in, header1->literal_bits, &buf, buf_start);'),
+            'no_flush_check':('if (fse_in_flush_next(&in, &buf, buf_start, &next) != 0)\n      return -1;',
+                              'fse_in_flush_next(&in, &buf, buf_start, &next);'),
         }
         for name,(old,new) in variants.items():
             assert generated.count(old)==1, (name,'source changed')

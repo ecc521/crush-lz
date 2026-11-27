@@ -18,7 +18,7 @@ OUTPUT = ROOT / 'harness/build/proofs-lzvn-greedy-progress'
 
 
 def cbmc_command(*args):
-    return ['docker', 'run', '--rm', '--memory', '8g', '--cpus', '4',
+    return ['docker', 'run', '--rm', '--memory', '8g', '--memory-swap', '8g',
             '-v', f'{ROOT}:/work', '-w', '/work',
             '--entrypoint', 'cbmc', 'crushlz-proofs:6.11.0', *args]
 

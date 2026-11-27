@@ -2,10 +2,16 @@
 
 Each Python script here is one Frama-C WP target. It extracts the shipping
 function from the codec source, adds ACSL annotations, runs WP, and checks
-the result with `wp_common.py`: a clean exit, no unexpected warnings, at
-least the expected number of goals, and every goal proved. `--mutants` also
-runs the script's unsafe source variants, each of which must leave a goal
-unproved. [../COVERAGE.md](../COVERAGE.md) lists what each script proves.
+the result with `wp_common.py`: a clean exit, no unexpected warnings, the
+locked goal set, and every goal proved. `--mutants` also runs the script's
+unsafe source variants, each of which must leave a goal unproved by
+something other than a timeout. [Proof gates](#proof-gates) lists every
+check `verify()` applies. [../COVERAGE.md](../COVERAGE.md) lists what each script proves.
+
+`registry.py` lists every Python file here as a proof, an in-progress
+proof, a library module or a gate. `replay.py` runs proofs and in-progress
+scripts, and reports the latter as `in-progress`, never as passes. An
+unlisted file is an error.
 
 Build the image from this directory's Dockerfile and run from the repository
 root. Its default entry point is `period_metadata.py`; pass
@@ -20,6 +26,76 @@ docker run --rm -v "$PWD:/work" -w /work --entrypoint python3 \
 The image uses Debian bookworm's Frama-C 25.0-beta (Manganese), Why3 1.5, CVC4
 1.8 and Z3 4.8.12. Logs and generated sources go to
 `harness/build/proofs-frama-*`.
+
+## Proof gates
+
+`wp_common.verify()` applies these to every call. A gate failure raises
+with the list of failures, and the evidence JSON records them under
+`gate_failures`. For expected-success runs the two gates that need no solver
+(extraction, undefined functions) run first, and a failure there stops before
+WP; `WP_GATES_ALL=1` runs WP anyway so every gate is reported.
+
+| Gate | Applies to | Fails when |
+|---|---|---|
+| Vacuity | proofs | any `-wp-smoke-tests` result is not `[Passed]`: WP proved a requires clause inconsistent or a statement or call unreachable |
+| Goal lock | proofs | a goal in `goals.lock.json` is missing, a goal is not in the lock (unless `WP_UPDATE_GOALS=1`), or the call has no lock entry |
+| Undefined functions | proofs | a function reachable from the `-wp-fct` list has neither a body nor an ACSL contract |
+| Extraction | proofs | a `-wp-fct` function is neither shipping code nor declared by the script |
+| Axioms | proofs | the program declares an ACSL `axiom` not listed for its script in `axioms.json` (axioms are assumed; prefer a proved lemma) |
+| Lemmas | proofs | the program declares an ACSL `lemma` and a separate `-wp-prop @lemma` run does not prove every lemma (`-wp-fct` never schedules lemmas) |
+| Ghost generalization | proofs naming `lzvn_proof_front_pos`/`_slot`; `ghost_generalization.py` (family, `--self-test`) | C or ghost code names a ghost; the ghosts are not bare `logic integer` declarations; an axiom, lemma, admit or assumes names one, or a clause constrains one without naming program state; a function whose requires names a ghost has a caller outside `FAMILY_PROVED`, or a stub of it drops that requires; a generalization function is proved by WP, or its contract is not `requires I(g); assigns \nothing; ensures \forall a, b; I(a, b)` with only the Here label. The soundness argument is in the script |
+| Mutant rejection | mutants | no smoke test fails, and every prover verdict on every unproved goal is Timeout, Stepout or Failed |
+
+Every run passes `-warn-invalid-pointer` and `-wp-smoke-tests`. The parsed
+goal and smoke-test names must add up to WP's `Proved goals` total, so a
+change in log format fails instead of passing silently.
+
+**Goal lock.** `goals.lock.json` maps `script [flags]::verify-name` to the
+sorted goal names of that expected-success run. Flags that change the
+program (`--arm`, `--only X`) are part of the key; `--mutants`, `--output`,
+`--timeout` and the print/audit flags are not. `WP_UPDATE_GOALS=1` writes the
+entry after a run that passes every other gate, accepting new goals; it never
+accepts a missing goal, which needs the entry deleted by hand and a reviewed
+commit. The `minimum` argument is still accepted but no longer checked.
+
+**Undefined functions.** Frama-C `-metrics -metrics-cover` lists the
+functions reachable from the WP targets (Frama-C libc excluded). Each one
+without a body is recorded in `undefined_functions` with `contract` true or
+false; WP assumes such contracts without proof, so `inventory.py` must map
+each to a proof that enforces it. Defined functions that are reachable but
+not WP targets are recorded in `unverified_callees`, since WP assumes their
+contracts too.
+
+**Extraction.** For each `-wp-fct` function the brace body is taken from the
+generated file, comments (including ACSL) are removed and whitespace is
+collapsed. It is `shipping` when that text is a substring of a likewise
+normalized file under `crates/*/csrc`, and `included` when it is defined in a
+csrc file the generated program `#include`s. Otherwise the script must
+declare it:
+
+- `harness_functions=[...]`: proof wrappers, bridges and lemma functions
+  (normally named `proof_*` or `bridge_*`).
+- `transformed={name: 'reason, and the script check that validates the
+  transform'}`: shipping code rewritten for WP, such as the computed-goto
+  dispatch in `lzvn_decode_native.py`.
+
+The classification is recorded in `extraction`. Mutants skip this gate.
+
+**Mutants.** A mutant counts as rejected only if some unproved goal received
+a verdict other than Timeout, Stepout or Failed from at least one prover
+(Z3 4.8 reports Failed on valid goals too). Mutant runs use a fixed
+`-wp-par` (`WP_MUTANT_PAR`, default `MUTANT_PAR`) and a timeout of at least
+`MUTANT_TIMEOUT` seconds and the largest timeout of any expected-success call
+in the same process, so a prover's Unknown is not cut to Timeout under load.
+`WP_MUTANT_TIMEOUT` raises it and is ignored below that floor (the evidence
+records `mutant_timeout_note`). `-wp-steps` is not used: Z3 4.8 reports an
+exhausted step limit as Unknown, which this rule would count as a rejection. Mutant runs also drop the
+provers' own time options (`PROVER_TIME_OPTS`) through a generated Why3 config,
+since CVC4 and Z3 answer their own wall-clock limit with unknown; only
+why3cpulimit stops a prover, and that is a Timeout. So an Unknown is a prover
+giving up on its own, such as CVC4's `incomplete`. Smoke tests run on mutants and are
+recorded, not gated. `no_prover_timeout_unproved` lists the stricter set
+where no prover timed out.
 
 ## Metadata writers
 
@@ -115,3 +191,10 @@ The selector, literal and trailing-table writers and the metadata caller
 that composes them have their own scripts here. The LZBITMAP strategy
 builders are not proved to establish these writers' preconditions; see
 [../COVERAGE.md](../COVERAGE.md).
+
+## Cache
+
+Passing runs are cached in `harness/build/wp-cache`, keyed by the generated
+program, the command, the Frama-C version, `wp_common.py` and the goal lock
+entry. A rerun only solves scripts whose input changed. `WP_CACHE=off`
+disables it.

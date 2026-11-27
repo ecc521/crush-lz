@@ -25,7 +25,7 @@ void harness(void)
     __CPROVER_assume(((index << CRUSHLZBITMAP_CHUNK_SIZE_BITS) >> CRUSHLZBITMAP_CHUNK_SIZE_BITS) == index);
 
     _Bool test_error = nondet_bool();
-    crushlzbitmap_params params_val;
+    crushlzbitmap_params params_val = nondet_params();
     const crushlzbitmap_params *params = NULL;
     _Bool params_valid = 1;
     _Bool supply_scratch = nondet_bool();
@@ -85,7 +85,11 @@ void harness(void)
 
     /* Valid encoding path */
     _Bool use_default = nondet_bool();
-    if (!use_default) {
+    _Bool any_params = nondet_bool();
+    if (any_params) {
+        /* Whatever the caller fills in; zbm_validate_params filters it. */
+        params = &params_val;
+    } else if (!use_default) {
         int level = nondet_int();
         __CPROVER_assume(level >= CRUSHLZBITMAP_LEVEL_MIN && level <= CRUSHLZBITMAP_LEVEL_MAX);
         crushlzbitmap_params_for_level(level, &params_val);
@@ -120,6 +124,7 @@ void harness(void)
 
     /* Reachability witnesses for valid execution */
     PROOF_REACHABLE(!test_error && out > 0 && index == 0, "index 0 success with magic");
+    PROOF_REACHABLE(!test_error && any_params && out > 0, "caller params success");
     PROOF_REACHABLE(!test_error && out > 0 && index > 0 && (index << CRUSHLZBITMAP_CHUNK_SIZE_BITS) < src_size, "index > 0 body chunk success");
     PROOF_REACHABLE(!test_error && out > 0 && (index << CRUSHLZBITMAP_CHUNK_SIZE_BITS) >= src_size, "index past EOF terminator chunk");
     PROOF_REACHABLE(!test_error && supply_scratch && out > 0, "caller scratch success");

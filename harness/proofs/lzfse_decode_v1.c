@@ -26,4 +26,5 @@ void harness(void)
     PROOF_REACHABLE(res == -1, "malformed header rejected");
     PROOF_REACHABLE(res == -1 && declared >= 32 && declared <= sizeof *in &&
                     declared > available, "header longer than available rejected");
+    __CPROVER_assert(declared != 32 || res == 0, "header without frequency tables accepted");
 }

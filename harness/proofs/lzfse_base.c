@@ -6,12 +6,19 @@
 
 size_t nondet_size(void);
 int nondet_int(void);
+uint32_t nondet_u32(void);
 _Bool nondet_bool(void);
 
 void harness(void)
 {
     lzfse_encoder_state s;
-    memset(&s, 0, sizeof(s));
+    /* Block arrays and counts nondeterministic, under the block invariant
+     * the contract requires at a nondeterministic index. */
+    memset(&s, 0, offsetof(lzfse_encoder_state, l_values));
+    s.zopt = NULL;
+    s.n_matches = nondet_u32();
+    s.n_literals = nondet_u32();
+    lzfse_proof_block_index = nondet_u32();
 
     size_t sn = nondet_size();
     __CPROVER_assume(sn <= PROOF_MAX_OBJECT);

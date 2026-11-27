@@ -1,7 +1,8 @@
 #!/bin/sh
 # CBMC proofs for the codec C sources. See README.md.
 #
-#   harness/proofs/run.sh            run every proof and its reachability goals
+#   harness/proofs/run.sh            run every proof, its reachability goals
+#                                    and its branch-coverage gate
 #   harness/proofs/run.sh mutants    check each proof fails on a known bug
 #   harness/proofs/run.sh PROOF      run one proof, e.g. lz4_decode_block
 #
@@ -39,7 +40,7 @@ CHECKS="--bounds-check --pointer-check --pointer-overflow-check \
 LZ4_DEFS="-DCLZ4_PROOF"
 ZBM_DEFS="-DZBM_PROOF -DCRUSH_SIMD_PORTABLE"
 LZVN_DEFS="-DLZVN_PROOF -DHAVE_LABELS_AS_VALUES=0 -DCRUSH_SIMD_PORTABLE"
-LZVN_ENC_DEFS="-DLZVN_PROOF -DHAVE_LABELS_AS_VALUES=0 -DLZVN_FAST_COPY -DCRUSH_SIMD_PORTABLE"
+LZVN_NATIVE_DEFS="-DLZVN_PROOF -DHAVE_LABELS_AS_VALUES=0 -I$PROOFS/simd/include"
 # Shipping x86-64 builds target x86-64-v3, so __BMI2__ is defined and the
 # decoder has no run-time BMI2 dispatch; the lzfse_dispatch_* targets
 # undefine it to cover the pre-Haswell dispatch instead.
@@ -48,6 +49,8 @@ case "$(uname -m)" in
     *) LZFSE_ISA_DEFS="" ;;
 esac
 LZFSE_DEFS="-DLZFSE_PROOF -DHAVE_LABELS_AS_VALUES=0 -DCRUSH_SIMD_PORTABLE $LZFSE_ISA_DEFS"
+# Encoder targets prove the shipping table sizes and block limits.
+LZFSE_ENC_DEFS="$LZFSE_DEFS -DLZFSE_EXACT_FSE"
 # Native SIMD (simd/README.md): the shipping NEON or SSE branch of
 # crush_simd.h, intrinsics replaced by the models through the shadow
 # headers. A native target's source is simd/native_wrap.c, which includes
@@ -55,6 +58,10 @@ LZFSE_DEFS="-DLZFSE_PROOF -DHAVE_LABELS_AS_VALUES=0 -DCRUSH_SIMD_PORTABLE $LZFSE
 # also runs a preflight. _neon targets need an aarch64 image; _sse targets
 # forge the x86-64-v3 predefined macros on any host.
 ZBM_NEON_DEFS="-DZBM_PROOF -I$PROOFS/simd/include -DNATIVE_ISA=1"
+X86_V3_DEFS="-U__aarch64__ -U__ARM_NEON -U__ARM_NEON__ -U__ARM_ARCH -U__ARM_64BIT_STATE \
+    -D__x86_64__ -D__x86_64 -D__amd64__ -D__amd64 -D__SSE__ -D__SSE2__ -D__SSE3__ \
+    -D__SSSE3__ -D__SSE4_1__ -D__SSE4_2__ -D__POPCNT__ -D__AVX__ -D__AVX2__ \
+    -D__BMI__ -D__BMI2__ -D__LZCNT__ -D__FMA__ -D__MOVBE__ -D__F16C__"
 ZBM_SSE_DEFS="-DZBM_PROOF -I$PROOFS/simd/include -DNATIVE_ISA=2 \
     -U__aarch64__ -U__ARM_NEON -U__ARM_NEON__ -U__ARM_ARCH -U__ARM_64BIT_STATE \
     -D__x86_64__ -D__x86_64 -D__amd64__ -D__amd64 -D__SSE__ -D__SSE2__ -D__SSE3__ \
@@ -62,6 +69,9 @@ ZBM_SSE_DEFS="-DZBM_PROOF -I$PROOFS/simd/include -DNATIVE_ISA=2 \
     -D__BMI__ -D__BMI2__ -D__LZCNT__ -D__FMA__ -D__MOVBE__ -D__F16C__"
 
 # register NAME SRC INC DEFS ENFORCE REPLACE [UNWIND] [AUX_UNWIND] [CBMC_FLAGS]: add a proof to PROOF_LIST.
+# --no-array-field-sensitivity: symex otherwise splits constant-size arrays
+# (the optimal strategy's 2^16-entry tables) into one symbol per element and
+# overflows its stack.
 PROOF_LIST=""
 # register NAME ... [UNWIND]: with UNWIND, the proof unrolls every loop up
 # to UNWIND iterations instead of applying loop contracts. CBMC checks an
@@ -92,17 +102,17 @@ register lz4_encoder_queries lz4_encoder_queries.c "$LZ4_CSRC" "$LZ4_DEFS" "" ""
 register fse_value_decode_u32 fse_value_decode_u32.c "$LZFSE_CSRC" "$LZFSE_DEFS -DLZFSE_EXACT_FSE" fse_value_decode_u32 \
       "fse_in_pull64" "" "8" "--arrays-uf-always"
 register fse_literal_row fse_table_rows.c "$LZFSE_CSRC" "$LZFSE_DEFS -DLZFSE_EXACT_FSE" literal_row ""
-register fse_literal_table_valid fse_literal_table_valid.c "$LZFSE_CSRC" "$LZFSE_DEFS -DLZFSE_EXACT_FSE -DLZFSE_TABLE_VALUE_PROOF -DLZFSE_TABLE_PREFIX_SUMMARY" "" "" "" "" "--arrays-uf-always"
-register fse_literal_table_preserve fse_literal_table_valid.c "$LZFSE_CSRC" "$LZFSE_DEFS -DLZFSE_EXACT_FSE -DLZFSE_TABLE_VALUE_PROOF -DLZFSE_TABLE_PREFIX_SUMMARY -DPROOF_VALID_SEED" "" "" "" "" "--arrays-uf-always"
-register fse_literal_table_preserve_frame fse_literal_table_preserve.c "$LZFSE_CSRC" "$LZFSE_DEFS -DLZFSE_EXACT_FSE -DLZFSE_TABLE_VALUE_PROOF -DLZFSE_TABLE_PREFIX_SUMMARY" "" "" "" "" "--arrays-uf-always"
+register fse_literal_table_valid fse_literal_table_valid.c "$LZFSE_CSRC" "$LZFSE_DEFS -DLZFSE_EXACT_FSE -DLZFSE_TABLE_VALUE_PROOF" "" "" "" "" "--arrays-uf-always"
+register fse_literal_table_preserve fse_literal_table_valid.c "$LZFSE_CSRC" "$LZFSE_DEFS -DLZFSE_EXACT_FSE -DLZFSE_TABLE_VALUE_PROOF -DPROOF_VALID_SEED" "" "" "" "" "--arrays-uf-always"
+register fse_literal_table_preserve_frame fse_literal_table_preserve.c "$LZFSE_CSRC" "$LZFSE_DEFS -DLZFSE_EXACT_FSE -DLZFSE_TABLE_VALUE_PROOF" "" "" "" "" "--arrays-uf-always"
 register fse_value_symbol_bounds fse_value_symbol_bounds.c "$LZFSE_CSRC" "$LZFSE_DEFS -DLZFSE_EXACT_FSE" "" "" "" "" "--arrays-uf-never"
 register fse_value_symbol_row fse_value_symbol_row.c "$LZFSE_CSRC" "$LZFSE_DEFS -DLZFSE_EXACT_FSE" "" "" "" "" "--arrays-uf-never"
-register fse_l_table_coverage fse_value_table_coverage.c "$LZFSE_CSRC" "$LZFSE_DEFS -DLZFSE_EXACT_FSE -DLZFSE_VALUE_TABLE_PROOF -DLZFSE_VALUE_COVERAGE_PROOF -DLZFSE_TABLE_PREFIX_SUMMARY -DPROOF_VALUE_KIND=0" "" "" "" "" "--arrays-uf-always"
-register fse_m_table_coverage fse_value_table_coverage.c "$LZFSE_CSRC" "$LZFSE_DEFS -DLZFSE_EXACT_FSE -DLZFSE_VALUE_TABLE_PROOF -DLZFSE_VALUE_COVERAGE_PROOF -DLZFSE_TABLE_PREFIX_SUMMARY -DPROOF_VALUE_KIND=1" "" "" "" "" "--arrays-uf-always"
-register fse_d_table_coverage fse_value_table_coverage.c "$LZFSE_CSRC" "$LZFSE_DEFS -DLZFSE_EXACT_FSE -DLZFSE_VALUE_TABLE_PROOF -DLZFSE_VALUE_COVERAGE_PROOF -DLZFSE_TABLE_PREFIX_SUMMARY -DPROOF_VALUE_KIND=2" "" "" "" "" "--arrays-uf-always"
-register fse_l_table_preserve fse_value_table_coverage.c "$LZFSE_CSRC" "$LZFSE_DEFS -DLZFSE_EXACT_FSE -DLZFSE_VALUE_TABLE_PROOF -DLZFSE_VALUE_COVERAGE_PROOF -DLZFSE_TABLE_PREFIX_SUMMARY -DPROOF_VALUE_KIND=0 -DPROOF_VALID_SEED" "" "" "" "" "--arrays-uf-always"
-register fse_m_table_preserve fse_value_table_coverage.c "$LZFSE_CSRC" "$LZFSE_DEFS -DLZFSE_EXACT_FSE -DLZFSE_VALUE_TABLE_PROOF -DLZFSE_VALUE_COVERAGE_PROOF -DLZFSE_TABLE_PREFIX_SUMMARY -DPROOF_VALUE_KIND=1 -DPROOF_VALID_SEED" "" "" "" "" "--arrays-uf-always"
-register fse_d_table_preserve fse_value_table_coverage.c "$LZFSE_CSRC" "$LZFSE_DEFS -DLZFSE_EXACT_FSE -DLZFSE_VALUE_TABLE_PROOF -DLZFSE_VALUE_COVERAGE_PROOF -DLZFSE_TABLE_PREFIX_SUMMARY -DPROOF_VALUE_KIND=2 -DPROOF_VALID_SEED" "" "" "" "" "--arrays-uf-always"
+register fse_l_table_coverage fse_value_table_coverage.c "$LZFSE_CSRC" "$LZFSE_DEFS -DLZFSE_EXACT_FSE -DLZFSE_VALUE_TABLE_PROOF -DLZFSE_VALUE_COVERAGE_PROOF -DPROOF_VALUE_KIND=0" "" "" "" "" "--arrays-uf-always"
+register fse_m_table_coverage fse_value_table_coverage.c "$LZFSE_CSRC" "$LZFSE_DEFS -DLZFSE_EXACT_FSE -DLZFSE_VALUE_TABLE_PROOF -DLZFSE_VALUE_COVERAGE_PROOF -DPROOF_VALUE_KIND=1" "" "" "" "" "--arrays-uf-always"
+register fse_d_table_coverage fse_value_table_coverage.c "$LZFSE_CSRC" "$LZFSE_DEFS -DLZFSE_EXACT_FSE -DLZFSE_VALUE_TABLE_PROOF -DLZFSE_VALUE_COVERAGE_PROOF -DPROOF_VALUE_KIND=2" "" "" "" "" "--arrays-uf-always"
+register fse_l_table_preserve fse_value_table_coverage.c "$LZFSE_CSRC" "$LZFSE_DEFS -DLZFSE_EXACT_FSE -DLZFSE_VALUE_TABLE_PROOF -DLZFSE_VALUE_COVERAGE_PROOF -DPROOF_VALUE_KIND=0 -DPROOF_VALID_SEED" "" "" "" "" "--arrays-uf-always"
+register fse_m_table_preserve fse_value_table_coverage.c "$LZFSE_CSRC" "$LZFSE_DEFS -DLZFSE_EXACT_FSE -DLZFSE_VALUE_TABLE_PROOF -DLZFSE_VALUE_COVERAGE_PROOF -DPROOF_VALUE_KIND=1 -DPROOF_VALID_SEED" "" "" "" "" "--arrays-uf-always"
+register fse_d_table_preserve fse_value_table_coverage.c "$LZFSE_CSRC" "$LZFSE_DEFS -DLZFSE_EXACT_FSE -DLZFSE_VALUE_TABLE_PROOF -DLZFSE_VALUE_COVERAGE_PROOF -DPROOF_VALUE_KIND=2 -DPROOF_VALID_SEED" "" "" "" "" "--arrays-uf-always"
 register fse_value_row fse_table_rows.c "$LZFSE_CSRC" "$LZFSE_DEFS -DLZFSE_EXACT_FSE -DPROOF_VALUE_ROW" value_row ""
 register lzfse_decoder_tables_zero lzfse_decoder_tables_zero.c "$LZFSE_CSRC" "$LZFSE_DEFS -DLZFSE_EXACT_FSE" "" "" "" "" "--arrays-uf-never"
 register lzfse_table_predicate_bridge lzfse_table_predicate_bridge.c "$LZFSE_CSRC" "$LZFSE_DEFS -DLZFSE_EXACT_FSE" "" "" "" "" "--arrays-uf-never"
@@ -114,7 +124,6 @@ register lzfse_declared_len lzfse_declared_len.c "$LZFSE_CSRC" "$LZFSE_DEFS -DLZ
       "proof_memcpy lzfse_decode_v1 lzfse_check_block_header_v1" "" "12" "--arrays-uf-always"
 register lzfse_declared_len_alias lzfse_declared_len_alias.c "$LZFSE_CSRC" "$LZFSE_DEFS -DLZFSE_EXACT_FSE" "" \
       "proof_memcpy" "1"
-register lzfse_declared_len_short lzfse_declared_len_short.c "$LZFSE_CSRC" "-DCRUSH_SIMD_PORTABLE" "" "proof_memcpy" "1"
 register lzfse_header_size lzfse_header_size.c "$LZFSE_CSRC" "$LZFSE_DEFS -DLZFSE_EXACT_FSE" proof_header_size ""
 register fse_decode_u32 fse_decode_u32.c "$LZFSE_CSRC" "$LZFSE_DEFS -DLZFSE_EXACT_FSE" fse_decode_u32 \
       "fse_in_pull64" "" "8" "--arrays-uf-always"
@@ -127,7 +136,10 @@ register fse_in_init32 fse_in_init.c "$LZFSE_CSRC" "$LZFSE_DEFS -DLZFSE_EXACT_FS
 register fse_in_flush64 fse_in_flush.c "$LZFSE_CSRC" "$LZFSE_DEFS -DLZFSE_EXACT_FSE" fse_in_checked_flush64 "proof_memcpy"
 register fse_in_flush32 fse_in_flush.c "$LZFSE_CSRC" "$LZFSE_DEFS -DLZFSE_EXACT_FSE -DPROOF_FLUSH32" fse_in_checked_flush32 "proof_memcpy"
 register fse_in_flush64_unchecked fse_in_flush_unchecked.c "$LZFSE_CSRC" "$LZFSE_DEFS -DLZFSE_EXACT_FSE" fse_in_flush64_unchecked "proof_memcpy"
+# x86-64 configuration (copy margin 32, no lookahead refill) in the arm64 image.
+LZFSE_X86_DEFS="$LZFSE_DEFS -I$PROOFS/simd/include -U__aarch64__ -U__arm64__ -D__x86_64__=1"
 register fse_in_flush_next fse_in_flush_next.c "$LZFSE_CSRC" "$LZFSE_DEFS -DLZFSE_EXACT_FSE" fse_in_flush_next "proof_memcpy"
+register fse_in_flush_next_x86 fse_in_flush_next.c "$LZFSE_CSRC" "$LZFSE_X86_DEFS -DLZFSE_EXACT_FSE -DPROOF_NO_LOOKAHEAD" fse_in_flush_next "proof_memcpy"
 
 register lzvn_copy_match   lzvn_copy_match.c   "$LZFSE_CSRC" "$LZVN_DEFS" lzvn_copy_match \
       "proof_memcpy"
@@ -143,14 +155,12 @@ register crushlzvn_decode_buffer crushlzvn_decode_buffer.c "$LZFSE_CSRC" "$LZVN_
       "lzvn_decode" "" "8" "--arrays-uf-always"
 register lzvn_decode_resume lzvn_decode_resume.c "$LZFSE_CSRC" "$LZVN_DEFS" "" \
       "lzvn_decode" "" "8" "--arrays-uf-always"
-register lzvn_copy8        lzvn_copy8.c        "$LZFSE_CSRC" "$LZVN_DEFS" lzvn_copy8 \
+register lzvn_copy8        lzvn_copy8.c        "$LZFSE_CSRC" "$LZVN_DEFS -DLZFSE_COPY_PROOF" lzvn_copy8 \
       "proof_memcpy"
-register lzvn_copy64       lzvn_copy64.c       "$LZFSE_CSRC" "$LZVN_DEFS" lzvn_copy64 \
+register lzvn_copy64       lzvn_copy64.c       "$LZFSE_CSRC" "$LZVN_DEFS -DLZFSE_COPY_PROOF" lzvn_copy64 \
       "proof_memcpy"
 register lzvn_encode_greedy_init_table lzvn_encode_greedy_init_table.c "$LZFSE_CSRC" "$LZVN_DEFS" lzvn_encode_greedy_init_table \
       ""
-register emit_literal      emit_literal.c      "$LZFSE_CSRC" "$LZVN_ENC_DEFS" emit_literal \
-      "" 4
 register emit_literal_exact emit_literal.c "$LZFSE_CSRC" "$LZVN_DEFS -DLZVN_EXACT_EMIT -DLZFSE_COPY_PROOF -DLZVN_COPY_SUMMARY" emit_literal \
       "proof_memcpy" "" "8" "--arrays-uf-always"
 register lzvn_store4 lzvn_words.c "$LZFSE_CSRC" "$LZVN_DEFS -DLZFSE_COPY_PROOF" proof_store4 \
@@ -159,16 +169,12 @@ register lzvn_load4 lzvn_words.c "$LZFSE_CSRC" "$LZVN_DEFS -DLZFSE_COPY_PROOF -D
       "proof_memcpy" "" "" "--arrays-uf-always"
 register lzvn_load2 lzvn_words.c "$LZFSE_CSRC" "$LZVN_DEFS -DLZFSE_COPY_PROOF -DPROOF_WORD_LOAD -DPROOF_WORD16" proof_load2 \
       "proof_memcpy" "" "" "--arrays-uf-always"
+register lzvn_nmatch4 lzvn_nmatch4.c "$LZFSE_CSRC" "$LZVN_DEFS -DLZFSE_COPY_PROOF" proof_nmatch4 \
+      "proof_memcpy" "" "" "--arrays-uf-always"
 register lzvn_extract lzvn_extract.c "$LZFSE_CSRC" "-DCRUSH_SIMD_PORTABLE" proof_extract ""
 register lzvn_small_distance lzvn_small_distance.c "$LZFSE_CSRC" "-DCRUSH_SIMD_PORTABLE" proof_small_distance ""
 register lzvn_store2 lzvn_store2.c "$LZFSE_CSRC" "$LZVN_DEFS -DLZFSE_COPY_PROOF" proof_store2 \
       "proof_memcpy" "" "" "--arrays-uf-always"
-register emit_literal_tail emit_literal.c "$LZFSE_CSRC" "$LZVN_DEFS -DLZVN_EXACT_EMIT -DLZFSE_COPY_PROOF -DLZVN_COPY_SUMMARY -DPROOF_LITERAL_TAIL" emit_literal \
-      "proof_memcpy" "8" "" "--arrays-uf-always"
-register emit_match_tail emit.c "$LZFSE_CSRC" "$LZVN_DEFS -DLZVN_EXACT_EMIT -DLZFSE_COPY_PROOF -DPROOF_MATCH_TAIL" emit \
-      "proof_memcpy" "4" "" "--arrays-uf-always"
-register emit              emit.c              "$LZFSE_CSRC" "$LZVN_ENC_DEFS" emit \
-      "" 4
 register lzvn_emit_end_of_stream lzvn_emit_end_of_stream.c "$LZFSE_CSRC" "$LZVN_DEFS" lzvn_emit_end_of_stream \
       ""
 register lzvn_emit_end_exact lzvn_emit_end_of_stream.c "$LZFSE_CSRC" "$LZVN_DEFS -DLZFSE_COPY_PROOF -DLZVN_EXACT_EMIT" lzvn_emit_end_of_stream \
@@ -181,6 +187,11 @@ register lzvn_encode_literal_only_buffer lzvn_encode_literal_only_buffer.c "$LZF
       "proof_memcpy emit_literal" "" "8" "--arrays-uf-always"
 register lzvn_match_extend lzvn_match_extend.c "$LZFSE_CSRC" "$LZVN_DEFS" match_extend \
       ""
+# match_extend's shipping SIMD loops: DUAL64 (arm64) and SSE2 (x86-64).
+register lzvn_match_extend_dual64 lzvn_match_extend.c "$LZFSE_CSRC" "$LZVN_NATIVE_DEFS -DEXPECT_MATCH_EXTEND_DUAL64" match_extend \
+      ""
+register lzvn_match_extend_sse2 lzvn_match_extend.c "$LZFSE_CSRC" "$LZVN_NATIVE_DEFS $X86_V3_DEFS -DEXPECT_MATCH_EXTEND_SSE2" match_extend \
+      ""
 register lzvn_find_matchN  lzvn_find_matchN.c  "$LZFSE_CSRC" "$LZVN_DEFS" lzvn_find_matchN \
       "match_extend"
 register crushlzvn_encode_bound crushlzvn_encode_bound.c "$LZFSE_CSRC" "$LZVN_DEFS" "" \
@@ -190,12 +201,20 @@ register crushlzvn_params crushlzvn_params.c "$LZFSE_CSRC" "$LZVN_DEFS" "" \
 register crushlzvn_scratch crushlzvn_scratch.c "$LZFSE_CSRC" "$LZVN_DEFS" "" \
       ""
 register crushlzvn_encode_buffer crushlzvn_encode_buffer.c "$LZFSE_CSRC" "$LZVN_DEFS -DCRUSHLZVN_DISPATCH_PROOF" crushlzvn_encode_buffer_advanced \
-      "proof_memcpy proof_memset lzvn_encode_greedy_wide_buffer lzvn_encode_literal_only_buffer lzvn_encode_fast_buffer lzvn_encode_optimal_buffer_pareto" "" "" "--malloc-may-fail --arrays-uf-always"
+      "encode_block" "" "" "--malloc-may-fail --arrays-uf-always"
+register crushlzvn_encode_block crushlzvn_encode_block.c "$LZFSE_CSRC" "$LZVN_DEFS -DCRUSHLZVN_DISPATCH_PROOF -DPROOF_BLOCK=encode_block" encode_block \
+      "encode_block_fast encode_block_greedy encode_block_optimal" "" "" "--arrays-uf-always"
+register crushlzvn_encode_block_fast crushlzvn_encode_block.c "$LZFSE_CSRC" "$LZVN_DEFS -DCRUSHLZVN_DISPATCH_PROOF -DPROOF_BLOCK=encode_block_fast" encode_block_fast \
+      "proof_memset lzvn_encode_fast_buffer lzvn_encode_literal_only_buffer" "" "" "--arrays-uf-always"
+register crushlzvn_encode_block_greedy crushlzvn_encode_block.c "$LZFSE_CSRC" "$LZVN_DEFS -DCRUSHLZVN_DISPATCH_PROOF -DPROOF_BLOCK=encode_block_greedy" encode_block_greedy \
+      "proof_memset lzvn_encode_greedy_wide_buffer lzvn_encode_literal_only_buffer" "" "" "--arrays-uf-always"
+register crushlzvn_encode_block_optimal crushlzvn_encode_block.c "$LZFSE_CSRC" "$LZVN_DEFS -DCRUSHLZVN_DISPATCH_PROOF -DPROOF_BLOCK=encode_block_optimal" encode_block_optimal \
+      "proof_memcpy proof_memset encode_block_optimal_dp lzvn_encode_greedy_wide_buffer lzvn_encode_literal_only_buffer" "" "" "--arrays-uf-always --no-array-field-sensitivity"
+register crushlzvn_encode_block_optimal_dp crushlzvn_encode_block.c "$LZFSE_CSRC" "$LZVN_DEFS -DCRUSHLZVN_DISPATCH_PROOF -DPROOF_BLOCK=encode_block_optimal_dp" encode_block_optimal_dp \
+      "proof_memcpy proof_memset lzvn_encode_optimal_buffer_pareto" "" "" "--arrays-uf-always --no-array-field-sensitivity"
 register lzvn_greedy_wide_step lzvn_greedy_wide_step.c "$LZFSE_CSRC" "$LZVN_DEFS" lzvn_greedy_wide_step \
       "lzvn_emit_match lzvn_emit_literal lzvn_find_matchN" "" "8" "--arrays-uf-always"
-register lzvn_encode_greedy_wide lzvn_encode_greedy_wide.c "$LZFSE_CSRC" "$LZVN_DEFS" lzvn_encode_greedy_wide \
-      "lzvn_greedy_wide_step" "" "8" "--arrays-uf-always --unwindset __CPROVER_contracts_write_set_check_assigns_clause_inclusion.0:16"
-register lzvn_encode_greedy_wide_native lzvn_encode_greedy_wide.c "$LZFSE_CSRC" "$LZVN_DEFS -DLZVN_NATIVE_GREEDY_DISPATCH" lzvn_encode_greedy_wide \
+register lzvn_encode_greedy_wide_native lzvn_encode_greedy_wide.c "$LZFSE_CSRC" "$LZVN_DEFS" lzvn_encode_greedy_wide \
       "lzvn_greedy_wide_step" "" "8" "--arrays-uf-always --unwindset __CPROVER_contracts_write_set_check_assigns_clause_inclusion.0:16"
 register lzvn_encode_greedy_wide_buffer lzvn_encode_greedy_wide_buffer.c "$LZFSE_CSRC" "$LZVN_DEFS" lzvn_encode_greedy_wide_buffer \
       "lzvn_encode_greedy_init_table lzvn_encode_greedy_wide lzvn_emit_literal lzvn_emit_end_of_stream" "" "32" "--arrays-uf-always"
@@ -203,9 +222,10 @@ register lzvn_encode_fast_buffer lzvn_encode_fast_buffer.c "$LZFSE_CSRC" "$LZVN_
       "lzvn_encode_fast_impl" "" "" "--arrays-uf-always"
 register lzvn_pareto_insert lzvn_pareto_insert.c "$LZFSE_CSRC" "$LZVN_DEFS" "" \
       "" "34" "" "--arrays-uf-always"
+register lzvn_match_op_cost lzvn_match_op_cost.c "$LZFSE_CSRC" "$LZVN_DEFS -DLZVN_OPTIMAL_PROOF" lzvn_match_op_cost "" ""
 register lzvn_fast_skip_step lzvn_fast_skip_step.c "$LZFSE_CSRC" "$LZVN_DEFS" "" ""
 register lzvn_encode_optimal_buffer_pareto lzvn_encode_optimal_buffer_pareto.c "$LZFSE_CSRC" "$LZVN_DEFS -DLZVN_OPTIMAL_PROOF" lzvn_encode_optimal_buffer_pareto \
-      "lzvn_zopt_build_candidates lzvn_pareto_run_dp lzvn_pareto_total_cost lzvn_zopt_commit" "" "" "--arrays-uf-always"
+      "lzvn_zopt_build_candidates lzvn_pareto_run_dp lzvn_pareto_total_cost lzvn_zopt_commit" "" "" "--arrays-uf-always --no-array-field-sensitivity"
 
 register lzfse_copy_match_bytes lzfse_copy_match_bytes.c "$LZFSE_CSRC" "$LZFSE_DEFS -DLZFSE_COPY_PROOF" lzfse_copy_match_bytes \
       "" "" "" "--arrays-uf-always"
@@ -221,81 +241,126 @@ register lzfse_copy_match_periodic lzfse_copy_match_periodic.c "$LZFSE_CSRC" "$L
       "proof_memcpy copy_match_wide" 8
 register lzfse_copy_match lzfse_copy_match.c "$LZFSE_CSRC" "$LZFSE_DEFS -DLZFSE_COPY_PROOF" lzfse_copy_match \
       "copy_match_wide copy_match_periodic copy" "" "" "--arrays-uf-always"
-register lzfse_check_block_header_v1 lzfse_check_block_header_v1.c "$LZFSE_CSRC" "$LZFSE_DEFS" lzfse_check_block_header_v1 \
-      "" 257
+register lzfse_copy_literal_wide_x86 lzfse_copy_literal_wide.c "$LZFSE_CSRC" "$LZFSE_X86_DEFS -DLZFSE_COPY_PROOF" copy_literal_wide \
+      "proof_memcpy" "" "" "--arrays-uf-always"
+register lzfse_copy_match_wide_x86 lzfse_copy_match_wide.c "$LZFSE_CSRC" "$LZFSE_X86_DEFS -DLZFSE_COPY_PROOF" copy_match_wide \
+      "proof_memcpy" "" "" "--arrays-uf-always"
+register lzfse_copy_match_periodic_x86 lzfse_copy_match_periodic.c "$LZFSE_CSRC" "$LZFSE_X86_DEFS -DLZFSE_COPY_PROOF" copy_match_periodic \
+      "proof_memcpy copy_match_wide" 8
+register lzfse_copy_match_x86 lzfse_copy_match.c "$LZFSE_CSRC" "$LZFSE_X86_DEFS -DLZFSE_COPY_PROOF" lzfse_copy_match \
+      "copy_match_wide copy_match_periodic copy" "" "" "--arrays-uf-always"
 register fse_init_decoder_table fse_init_decoder_table.c "$LZFSE_CSRC" "$LZFSE_DEFS" fse_init_decoder_table \
       "proof_memcpy"
 register fse_init_value_decoder_table fse_init_value_decoder_table.c "$LZFSE_CSRC" "$LZFSE_DEFS" fse_init_value_decoder_table \
-      "proof_memcpy"
-register lzfse_decode_v1 lzfse_decode_v1.c "$LZFSE_CSRC" "$LZFSE_DEFS" lzfse_decode_v1 \
       "proof_memcpy"
 register lzfse_decode_v1_exact lzfse_decode_v1.c "$LZFSE_CSRC" "$LZFSE_DEFS -DLZFSE_EXACT_FSE -DLZFSE_COPY_PROOF" lzfse_decode_v1 \
       "proof_memcpy" "" "8" "--arrays-uf-always"
 register lzfse_check_block_header_v1_exact lzfse_check_block_header_v1.c "$LZFSE_CSRC" "$LZFSE_DEFS -DLZFSE_EXACT_FSE" lzfse_check_block_header_v1 \
       "" 257
-register lzfse_decode_literals lzfse_decode_literals.c "$LZFSE_CSRC" "$LZFSE_DEFS" lzfse_decode_literals \
-      "store4"
-register lzfse_decode_lmd lzfse_decode_lmd.c "$LZFSE_CSRC" "$LZFSE_DEFS" lzfse_decode_lmd ""
 register lzfse_lmd_resume_tuples lzfse_lmd_resume_tuples.c "$LZFSE_CSRC" "$LZFSE_DEFS -DLZFSE_EXACT_FSE" "" \
       "fse_in_flush_next fse_value_decode_u32 copy_literal_wide lzfse_copy_match lzfse_copy_literal_bytes lzfse_copy_match_bytes" "257" "" "--unwindset lzfse_decode_lmd_baseline.0:4"
+# x86-64-v3 (BMI2 build): one loop body, the x86 margin and refill.
+register lzfse_lmd_resume_tuples_x86 lzfse_lmd_resume_tuples.c "$LZFSE_CSRC" "$LZFSE_X86_DEFS -D__BMI2__=1 -DLZFSE_EXACT_FSE" "" \
+      "fse_in_flush_next fse_value_decode_u32 copy_literal_wide lzfse_copy_match lzfse_copy_literal_bytes lzfse_copy_match_bytes" "257" "" "--unwindset lzfse_decode_lmd_baseline.0:4"
+# Three tuples: a checked L, then two that skip the check on lit_budget.
+register lzfse_lmd_resume_tuples3 lzfse_lmd_resume_tuples.c "$LZFSE_CSRC" "$LZFSE_DEFS -DLZFSE_EXACT_FSE -DPROOF_LMD_TUPLES=3" "" \
+      "fse_in_flush_next fse_value_decode_u32 copy_literal_wide lzfse_copy_match lzfse_copy_literal_bytes lzfse_copy_match_bytes" "257" "" "--unwindset lzfse_decode_lmd_baseline.0:5"
 register lzfse_lmd_resume lzfse_lmd_resume.c "$LZFSE_CSRC" "$LZFSE_DEFS -DLZFSE_EXACT_FSE -DLZFSE_LMD_RESUME_PROOF" "" "copy_literal_wide lzfse_copy_match lzfse_copy_literal_bytes lzfse_copy_match_bytes" "" "" "--arrays-uf-always"
+register lzfse_lmd_resume_x86 lzfse_lmd_resume.c "$LZFSE_CSRC" "$LZFSE_X86_DEFS -DLZFSE_EXACT_FSE -DLZFSE_LMD_RESUME_PROOF" "" "copy_literal_wide lzfse_copy_match lzfse_copy_literal_bytes lzfse_copy_match_bytes" "" "" "--arrays-uf-always"
 LZFSE_FRAME_DEFS="$LZFSE_DEFS -DLZFSE_EXACT_FSE -DLZFSE_PROOF_FRAME_INTERFACE"
+register fse_literal_frame_rows fse_literal_frame_rows.c "$LZFSE_CSRC" "$LZFSE_FRAME_DEFS" fse_init_decoder_table "" "" "" "--arrays-uf-always"
 register lzfse_decode_frame lzfse_decode_frame.c "$LZFSE_CSRC" "$LZFSE_FRAME_DEFS" lzfse_decode \
       "proof_memcpy lzfse_decode_v1 lzfse_check_block_header_v1 fse_in_checked_init64 fse_init_decoder_table fse_init_value_decoder_table lzfse_decode_literals lzfse_decode_lmd lzvn_decode"
 register lzfse_decode_frame_shared lzfse_decode_frame.c "$LZFSE_CSRC" "$LZFSE_FRAME_DEFS -DPROOF_SHARED_ONLY" lzfse_decode \
       "proof_memcpy lzfse_decode_v1 lzfse_check_block_header_v1 fse_in_checked_init64 fse_init_decoder_table fse_init_value_decoder_table lzfse_decode_literals lzfse_decode_lmd lzvn_decode"
 LZFSE_X86_DISPATCH_DEFS="$LZFSE_FRAME_DEFS -I$PROOFS/simd/include -U__aarch64__ -U__arm64__ -U__BMI2__ -D__x86_64__=1"
+register lzfse_decode_frame_x86 lzfse_decode_frame.c "$LZFSE_CSRC" "$LZFSE_X86_DISPATCH_DEFS -DPROOF_X86_DISPATCH" lzfse_decode \
+      "proof_memcpy lzfse_decode_v1 lzfse_check_block_header_v1 fse_in_checked_init64 fse_init_decoder_table fse_init_value_decoder_table lzfse_decode_literals lzfse_decode_lmd lzvn_decode"
 register lzfse_dispatch_literals lzfse_dispatch.c "$LZFSE_CSRC" "$LZFSE_X86_DISPATCH_DEFS" lzfse_decode_literals \
       "lzfse_decode_literals_baseline lzfse_decode_literals_bmi2"
 register lzfse_dispatch_lmd lzfse_dispatch.c "$LZFSE_CSRC" "$LZFSE_X86_DISPATCH_DEFS -DPROOF_DISPATCH_LMD" lzfse_decode_lmd \
       "lzfse_decode_lmd_baseline lzfse_decode_lmd_bmi2"
-register store4 store4.c "$LZFSE_CSRC" "$LZFSE_DEFS" store4 ""
+# Every other configuration: the wrapper calls the baseline loop directly.
+register lzfse_wrap_literals lzfse_dispatch.c "$LZFSE_CSRC" "$LZFSE_FRAME_DEFS -DPROOF_NO_DISPATCH" lzfse_decode_literals \
+      "lzfse_decode_literals_baseline"
+register lzfse_wrap_lmd lzfse_dispatch.c "$LZFSE_CSRC" "$LZFSE_FRAME_DEFS -DPROOF_NO_DISPATCH -DPROOF_DISPATCH_LMD" lzfse_decode_lmd \
+      "lzfse_decode_lmd_baseline"
+register store4 store4.c "$LZFSE_CSRC" "$LZFSE_DEFS -DLZFSE_COPY_PROOF" store4 "proof_memcpy"
+register lzfse_load8 lzfse_load8.c "$LZFSE_CSRC" "$LZFSE_DEFS -DLZFSE_COPY_PROOF" proof_load8 \
+      "proof_memcpy" "" "" "--arrays-uf-always"
 register lzfse_decode_buffer_with_scratch lzfse_decode_buffer.c "$LZFSE_CSRC" "$LZFSE_DEFS -DLZFSE_EXACT_FSE -DPROOF_WITH_SCRATCH" lzfse_decode_buffer_with_scratch \
       "lzfse_decode"
 register lzfse_decode_buffer lzfse_decode_buffer.c "$LZFSE_CSRC" "$LZFSE_DEFS -DLZFSE_EXACT_FSE" lzfse_decode_buffer \
       "lzfse_decode_buffer_with_scratch" "" "" "--malloc-may-fail --malloc-fail-null"
 register crushlzfse_decode_buffer crushlzfse_decode_buffer.c "$LZFSE_CSRC" "$LZFSE_DEFS -DLZFSE_EXACT_FSE" crushlzfse_decode_buffer \
       "lzfse_decode" "" "" "--malloc-may-fail --malloc-fail-null"
-register crushlzfse_params crushlzfse_params.c "$LZFSE_CSRC" "$LZFSE_DEFS" "" \
+LZFSE_X86_BUFFER_DEFS="$LZFSE_DEFS -DLZFSE_EXACT_FSE -I$PROOFS/simd/include -U__aarch64__ -U__arm64__ -U__BMI2__ -D__x86_64__=1 -DPROOF_X86_DISPATCH"
+register lzfse_decode_buffer_with_scratch_x86 lzfse_decode_buffer.c "$LZFSE_CSRC" "$LZFSE_X86_BUFFER_DEFS -DPROOF_WITH_SCRATCH" lzfse_decode_buffer_with_scratch \
+      "lzfse_decode"
+register lzfse_decode_buffer_x86 lzfse_decode_buffer.c "$LZFSE_CSRC" "$LZFSE_X86_BUFFER_DEFS" lzfse_decode_buffer \
+      "lzfse_decode_buffer_with_scratch" "" "" "--malloc-may-fail --malloc-fail-null"
+register crushlzfse_decode_buffer_x86 crushlzfse_decode_buffer.c "$LZFSE_CSRC" "$LZFSE_X86_BUFFER_DEFS" crushlzfse_decode_buffer \
+      "lzfse_decode" "" "" "--malloc-may-fail --malloc-fail-null"
+register crushlzfse_params crushlzfse_params.c "$LZFSE_CSRC" "$LZFSE_ENC_DEFS" "" \
       ""
-register crushlzfse_fast_hash crushlzfse_fast_hash.c "$LZFSE_CSRC" "$LZFSE_DEFS -DCRUSHLZFSE_FAST_HASH_PROOF" crushlzfse_fast_hash \
+register crushlzfse_fast_hash crushlzfse_fast_hash.c "$LZFSE_CSRC" "$LZFSE_ENC_DEFS -DCRUSHLZFSE_FAST_HASH_PROOF" crushlzfse_fast_hash \
       ""
-register crushlzfse_fast_index_match crushlzfse_fast_index_match.c "$LZFSE_CSRC" "$LZFSE_DEFS" "" \
+register crushlzfse_fast_index_match crushlzfse_fast_index_match.c "$LZFSE_CSRC" "$LZFSE_ENC_DEFS" "" \
       "crushlzfse_fast_hash"
-register crushlzfse_fast_best crushlzfse_fast_best.c "$LZFSE_CSRC" "$LZFSE_DEFS" "" \
-      "match_extend"
-register crushlzfse_fast_find crushlzfse_fast_find.c "$LZFSE_CSRC" "$LZFSE_DEFS" "" \
+register crushlzfse_fast_best crushlzfse_fast_best.c "$LZFSE_CSRC" "$LZFSE_ENC_DEFS" "" \
+      "match_extend crushlzfse_fast_hash"
+register crushlzfse_fast_find crushlzfse_fast_find.c "$LZFSE_CSRC" "$LZFSE_ENC_DEFS" "" \
       "match_extend" "18" "" "--arrays-uf-always"
-register crushlzfse_encode_bound crushlzfse_encode_bound.c "$LZFSE_CSRC" "$LZFSE_DEFS" "" \
+register crushlzfse_encode_bound crushlzfse_encode_bound.c "$LZFSE_CSRC" "$LZFSE_ENC_DEFS" "" \
       ""
-register crushlzfse_scratch crushlzfse_scratch.c "$LZFSE_CSRC" "$LZFSE_DEFS" "" \
+register crushlzfse_scratch crushlzfse_scratch.c "$LZFSE_CSRC" "$LZFSE_ENC_DEFS" "" \
       ""
-register write_uncompressed_block write_uncompressed_block.c "$LZFSE_CSRC" "$LZFSE_DEFS" write_uncompressed_block \
+register write_uncompressed_block write_uncompressed_block.c "$LZFSE_CSRC" "$LZFSE_ENC_DEFS" write_uncompressed_block \
       "proof_memcpy"
-register lzfse_encode_init lzfse_encode_init.c "$LZFSE_CSRC" "$LZFSE_DEFS -DCRUSHLZFSE_DISPATCH_PROOF" lzfse_encode_init ""
-register crushlzfse_encode_base_fast crushlzfse_encode_base_fast.c "$LZFSE_CSRC" "$LZFSE_DEFS -DCRUSHLZFSE_DISPATCH_PROOF" crushlzfse_encode_base_fast \
+register lzfse_encode_init lzfse_encode_init.c "$LZFSE_CSRC" "$LZFSE_ENC_DEFS -DCRUSHLZFSE_DISPATCH_PROOF" lzfse_encode_init ""
+register crushlzfse_encode_base_fast crushlzfse_encode_base_fast.c "$LZFSE_CSRC" "$LZFSE_ENC_DEFS -DCRUSHLZFSE_DISPATCH_PROOF" crushlzfse_encode_base_fast \
       "crushlzfse_encode_base_fast_impl" "" "" "--arrays-uf-always"
-register crushlzfse_encode_base_lazy crushlzfse_encode_base_lazy.c "$LZFSE_CSRC" "$LZFSE_DEFS -DCRUSHLZFSE_DISPATCH_PROOF" crushlzfse_encode_base_lazy \
+register crushlzfse_encode_base_lazy crushlzfse_encode_base_lazy.c "$LZFSE_CSRC" "$LZFSE_ENC_DEFS -DCRUSHLZFSE_DISPATCH_PROOF" crushlzfse_encode_base_lazy \
       "crushlzfse_encode_base_lazy_hw" "" "" "--arrays-uf-always"
-register lzfse_encode_base lzfse_base.c "$LZFSE_CSRC" "$LZFSE_DEFS -DCRUSHLZFSE_DISPATCH_PROOF -DLZFSE_BASE_PROOF" lzfse_encode_base \
+register lzfse_encode_base lzfse_base.c "$LZFSE_CSRC" "$LZFSE_ENC_DEFS -DCRUSHLZFSE_DISPATCH_PROOF -DLZFSE_BASE_PROOF" lzfse_encode_base \
       "lzfse_backend_literals lzfse_zopt_build_candidates run_dp_range lzfse_zopt_find_splits lzfse_zopt_commit" "" "" "--arrays-uf-always"
-register lzfse_encode_finish lzfse_encode_finish.c "$LZFSE_CSRC" "$LZFSE_DEFS -DCRUSHLZFSE_DISPATCH_PROOF" lzfse_encode_finish \
+register lzfse_encode_finish lzfse_encode_finish.c "$LZFSE_CSRC" "$LZFSE_ENC_DEFS -DCRUSHLZFSE_DISPATCH_PROOF" lzfse_encode_finish \
       "lzfse_backend_match lzfse_encode_matches proof_memcpy" "" "" "--arrays-uf-always"
-register crushlzfse_encode_buffer crushlzfse_encode_buffer.c "$LZFSE_CSRC" "$LZFSE_DEFS -DCRUSHLZFSE_DISPATCH_PROOF" "" \
-      "proof_memcpy proof_memset write_uncompressed_block lzfse_encode_init lzfse_encode_finish crushlzfse_encode_base_fast crushlzfse_encode_base_lazy lzfse_encode_base crushlzvn_encode_buffer_advanced"
-register crushlzfse_encode_buffer_chained crushlzfse_encode_buffer_chained.c "$LZFSE_CSRC" "$LZFSE_DEFS -DCRUSHLZFSE_DISPATCH_PROOF" "" \
-      "proof_memcpy write_uncompressed_block lzfse_encode_init lzfse_encode_finish crushlzfse_encode_base_fast crushlzfse_encode_base_lazy lzfse_encode_base crushlzvn_encode_buffer_advanced load_seed" \
+register crushlzfse_encode_buffer crushlzfse_encode_buffer.c "$LZFSE_CSRC" "$LZFSE_ENC_DEFS -DCRUSHLZFSE_DISPATCH_PROOF" "" \
+      "proof_memset encode_block"
+register crushlzfse_encode_block crushlzfse_encode_block.c "$LZFSE_CSRC" "$LZFSE_ENC_DEFS -DCRUSHLZFSE_DISPATCH_PROOF" encode_block \
+      "proof_memcpy write_uncompressed_block lzfse_encode_init lzfse_encode_finish crushlzfse_encode_base_fast crushlzfse_encode_base_lazy lzfse_encode_base crushlzvn_encode_buffer_advanced"
+register crushlzfse_encode_buffer_chained crushlzfse_encode_buffer_chained.c "$LZFSE_CSRC" "$LZFSE_ENC_DEFS -DCRUSHLZFSE_DISPATCH_PROOF" "" \
+      "proof_memcpy load_seed encode_block" \
       "21" "" ""
-register load_seed load_seed.c "$LZFSE_CSRC" "$LZFSE_DEFS -DCRUSHLZFSE_DISPATCH_PROOF" load_seed \
+register load_seed load_seed.c "$LZFSE_CSRC" "$LZFSE_ENC_DEFS -DCRUSHLZFSE_DISPATCH_PROOF" load_seed \
       "" "65" "" ""
-register lzfse_backend_match lzfse_backend_match.c "$LZFSE_CSRC" "$LZFSE_DEFS -DCRUSHLZFSE_DISPATCH_PROOF -DCRUSHLZFSE_BACKEND_MATCH_PROOF" lzfse_backend_match \
+register lzfse_backend_match lzfse_backend_match.c "$LZFSE_CSRC" "$LZFSE_ENC_DEFS -DCRUSHLZFSE_DISPATCH_PROOF -DCRUSHLZFSE_BACKEND_MATCH_PROOF" lzfse_backend_match \
       "lzfse_push_match lzfse_encode_matches" "" "" "--arrays-uf-always"
-register lzfse_backend_literals lzfse_backend_literals.c "$LZFSE_CSRC" "$LZFSE_DEFS -DCRUSHLZFSE_DISPATCH_PROOF" lzfse_backend_literals \
+register lzfse_backend_literals lzfse_backend_literals.c "$LZFSE_CSRC" "$LZFSE_ENC_DEFS -DCRUSHLZFSE_DISPATCH_PROOF" lzfse_backend_literals \
       "lzfse_backend_match" "" "" "--arrays-uf-always"
-register lzfse_push_match lzfse_push_match.c "$LZFSE_CSRC" "$LZFSE_DEFS -DCRUSHLZFSE_DISPATCH_PROOF -DCRUSHLZFSE_BACKEND_MATCH_PROOF -DCRUSHLZFSE_PUSH_MATCH_PROOF" lzfse_push_match \
+register lzfse_push_match lzfse_push_match.c "$LZFSE_CSRC" "$LZFSE_ENC_DEFS -DCRUSHLZFSE_DISPATCH_PROOF -DCRUSHLZFSE_BACKEND_MATCH_PROOF -DCRUSHLZFSE_PUSH_MATCH_PROOF" lzfse_push_match \
       "lzfse_push_lmd" "5" "" "--arrays-uf-always"
-register lzfse_encode_matches lzfse_encode_matches.c "$LZFSE_CSRC" "$LZFSE_DEFS -DCRUSHLZFSE_DISPATCH_PROOF" lzfse_encode_matches \
+register crushlzfse_fast_skip crushlzfse_fast_skip.c "$LZFSE_CSRC" "$LZFSE_ENC_DEFS -DCRUSHLZFSE_DISPATCH_PROOF -DCRUSHLZFSE_FAST_STEP_PROOF" crushlzfse_fast_skip \
+      "lzfse_backend_literals" "" "" "--arrays-uf-always"
+register lzfse_encode_matches lzfse_encode_matches.c "$LZFSE_CSRC" "$LZFSE_ENC_DEFS -DCRUSHLZFSE_DISPATCH_PROOF" lzfse_encode_matches \
       "" "5" "" "--arrays-uf-always --unwindset lzfse_encode_matches_wrapped_for_contract_checking.3:257,lzfse_encode_matches.3:257"
+register lzfse_encode_symbols lzfse_encode_symbols.c "$LZFSE_CSRC" "$LZFSE_ENC_DEFS" "" "" "1"
+register lzfse_fast_encoder_entry lzfse_fast_encoder_entry.c "$LZFSE_CSRC" "$LZFSE_ENC_DEFS" "" "" "3"
+# The x86-64 entry layout: two 32-bit fields rather than one packed word.
+register lzfse_fast_encoder_entry_x86 lzfse_fast_encoder_entry.c "$LZFSE_CSRC" "$LZFSE_ENC_DEFS -U__aarch64__ -U__arm64__ -U_M_ARM64 -D__x86_64__" "" "" "3"
+register lzfse_encode_v1_header lzfse_encode_v1_header.c "$LZFSE_CSRC" "$LZFSE_ENC_DEFS -DNDEBUG" "" "" "" "" \
+      "--unwindset lzfse_encode_v1_freq_table.0:4,lzfse_encode_v1_freq_table.1:361 --unwinding-assertions"
+# Contracts of the WP models in frama/lzfse_encode_matches.py and
+# frama/lzfse_table_search.py, enforced on the shipping bodies.
+register lzfse_encode_v1_freq_table lzfse_encode_v1_writers.c "$LZFSE_CSRC" "$LZFSE_ENC_DEFS -DNDEBUG" proof_encode_v1_freq_table "" "4" "" \
+      "--unwindset lzfse_encode_v1_freq_table.0:4,lzfse_encode_v1_freq_table.1:361"
+register lzfse_encode_v1_state lzfse_encode_v1_writers.c "$LZFSE_CSRC" "$LZFSE_ENC_DEFS -DNDEBUG -DPROOF_V1_STATE" proof_encode_v1_state ""
+register lzfse_l_symbol lzfse_symbol_maps.c "$LZFSE_CSRC" "$LZFSE_ENC_DEFS -DPROOF_MAP=0" proof_l_symbol ""
+register lzfse_m_symbol lzfse_symbol_maps.c "$LZFSE_CSRC" "$LZFSE_ENC_DEFS -DPROOF_MAP=1" proof_m_symbol ""
+register lzfse_d_symbol lzfse_symbol_maps.c "$LZFSE_CSRC" "$LZFSE_ENC_DEFS -DPROOF_MAP=2" proof_d_symbol ""
+register lzfse_store8 lzfse_store8.c "$LZFSE_CSRC" "$LZFSE_DEFS -DLZFSE_COPY_PROOF" proof_store8 \
+      "proof_memcpy" "" "" "--arrays-uf-always"
 
 
 
@@ -397,6 +462,11 @@ register zbm_encoder_scratch zbm_encoder_scratch.c "$ZBM_CSRC" "$ZBM_DEFS" "" ""
 register zbm_fast_skip zbm_fast_skip.c "$ZBM_CSRC" "$ZBM_DEFS" zbm_fast_skip_bytes ""
 register zbm_fast_hash8 zbm_fast_search.c "$ZBM_CSRC" "$ZBM_DEFS -DPROOF_FAST_HASH8" zbm_fast_hash8 "proof_memcpy" 9
 register zbm_fast_score zbm_fast_search.c "$ZBM_CSRC" "$ZBM_DEFS" zbm_fast_score "proof_memcpy" 13
+for isa in neon sse; do
+    if [ $isa = neon ]; then defs=$ZBM_NEON_DEFS; else defs=$ZBM_SSE_DEFS; fi
+    register zbm_fast_hash8_$isa simd/native_wrap.c "$ZBM_CSRC" "$defs -DPROOF_FAST_HASH8 -DNATIVE_TARGET=\"../zbm_fast_search.c\"" zbm_fast_hash8 "proof_memcpy" 9
+    register zbm_fast_score_$isa simd/native_wrap.c "$ZBM_CSRC" "$defs -DNATIVE_TARGET=\"../zbm_fast_search.c\"" zbm_fast_score "proof_memcpy" 13
+done
 register zbm_tab_bits zbm_fast_index.c "$ZBM_CSRC" "$ZBM_DEFS -DPROOF_TAB_BITS" zbm_tab_bits ""
 register zbm_fast_prepare_index zbm_fast_index.c "$ZBM_CSRC" "$ZBM_DEFS" zbm_fast_prepare_index \
       "proof_memcpy proof_memset zbm_tab_bits"
@@ -409,7 +479,7 @@ register zbm_pack8_correct zbm_pack8_correct.c "$ZBM_CSRC" "$ZBM_DEFS" "" "" 9
 register zbm_encoder_table zbm_encoder_table.c "$ZBM_CSRC" "$ZBM_DEFS" "" "" 137
 register zbm_encoder_magic zbm_encoder_magic.c "$ZBM_CSRC" "$ZBM_DEFS" zbm_write_magic "proof_memcpy"
 register zbm_encoder_stored zbm_encoder_stored.c "$ZBM_CSRC" "$ZBM_DEFS" zbm_build_uncompressed_chunk "proof_memcpy"
-register zbm_compress_single_chunk zbm_compress_single_chunk.c "$ZBM_CSRC" "$ZBM_DEFS" zbm_compress_single_chunk "proof_memcpy"
+register zbm_compress_single_chunk zbm_compress_single_chunk.c "$ZBM_CSRC" "$ZBM_DEFS" zbm_compress_single_chunk "proof_memcpy zbm_build_compressed_chunk_row zbm_build_compressed_chunk_fast zbm_build_compressed_chunk_dp zbm_build_compressed_chunk_beam" "" "" "--arrays-uf-always"
 register crushlzbitmap_encode_chunk crushlzbitmap_encode_chunk.c "$ZBM_CSRC" "$ZBM_DEFS" "" "proof_memcpy zbm_write_magic zbm_compress_single_chunk" "" "" "--malloc-may-fail --arrays-uf-always"
 register crushlzbitmap_encode_buffer crushlzbitmap_encode_buffer.c "$ZBM_CSRC" "$ZBM_DEFS" "" "proof_memcpy zbm_write_magic zbm_compress_single_chunk" "" "" "--malloc-may-fail --arrays-uf-always"
 register zbm_encoder_nibbles zbm_encoder_nibbles.c "$ZBM_CSRC" "$ZBM_DEFS" zbm_write_nibbles "proof_memcpy"
@@ -456,6 +526,15 @@ register zbm_encoder_metadata3_size zbm_encoder_metadata3_size.c "$ZBM_CSRC" "$Z
 register zbm_encoder_bit_shift zbm_encoder_bit_shift.c "$ZBM_CSRC" "$ZBM_DEFS" "" ""
 register zbm_encoder_count_fold zbm_encoder_count_fold.c "$ZBM_CSRC" "$ZBM_DEFS" "" ""
 register zbm_encoder_bmprot zbm_encoder_bmprot.c "$ZBM_CSRC" "$ZBM_DEFS" "" ""
+register zbm_encoder_row_geom zbm_encoder_row_geom.c "$ZBM_CSRC" "$ZBM_DEFS" "" ""
+for mode in hash hash2 ring probe wave group; do
+    MODE=$(echo $mode | tr a-z A-Z)
+    register zbm_row_$mode zbm_row_waves.c "$ZBM_CSRC" "$ZBM_DEFS -DPROOF_ROW_$MODE" "" "" 17
+    register zbm_row_${mode}_neon simd/native_wrap.c "$ZBM_CSRC" "$ZBM_NEON_DEFS -DPROOF_ROW_$MODE -DNATIVE_TARGET=\"../zbm_row_waves.c\"" "" "" 17
+    register zbm_row_${mode}_sse simd/native_wrap.c "$ZBM_CSRC" "$ZBM_SSE_DEFS -DPROOF_ROW_$MODE -DNATIVE_TARGET=\"../zbm_row_waves.c\"" "" "" 17
+done
+register zbm_row_scan32_sse simd/native_wrap.c "$ZBM_CSRC" "$ZBM_SSE_DEFS -DPROOF_ROW_SCAN32 -DNATIVE_TARGET=\"../zbm_row_waves.c\"" "" "" 17
+register zbm_row_scan_lane zbm_row_waves.c "$ZBM_CSRC" "$ZBM_DEFS -DPROOF_ROW_SCAN_LANE" "" ""
 register zbm_encoder_top_bits zbm_encoder_top_bits.c "$ZBM_CSRC" "$ZBM_DEFS" "" ""
 register zbm_encoder_table_defaults zbm_encoder_table_defaults.c "$ZBM_CSRC" "$ZBM_DEFS" "" ""
 register zbm_encoder_top zbm_encoder_top.c "$ZBM_CSRC" "$ZBM_DEFS" zbm_find_most_common_bitmaps "" "" 97 "--arrays-uf-never"
@@ -472,7 +551,7 @@ source_manifest() {
     eval src=\$${1}_src inc=\$${1}_inc
     sha256sum "$src" "$PROOFS/proof.h" "$0"
     case "$1" in
-        lzfse_decode_frame|lzfse_dispatch_literals|lzfse_dispatch_lmd)
+        lzfse_decode_frame|lzfse_decode_frame_shared|lzfse_decode_frame_x86|lzfse_dispatch_literals|lzfse_dispatch_lmd|lzfse_wrap_literals|lzfse_wrap_lmd)
             sha256sum "$PROOFS/lzfse_frame_interface.h" ;;
     esac
     if [ "$1" = fse_value_symbol_row ]; then
@@ -646,7 +725,8 @@ prove() {
 # reachable NAME OUT: 0 if CBMC finds a witness for every PROOF_REACHABLE
 # goal in the harness (see proof.h).
 reachable() {
-    build "$1" "$2.reach" "" -DPROOF_REACH
+    [ -f "$2.reach.goto" ] && [ "${REACH_PREBUILT:-}" = "$1" ] ||
+        build "$1" "$2.reach" "" -DPROOF_REACH
     # Only the goals: the main run already proves every other property.
     # shellcheck disable=SC2086
     props=$(cbmc "$2.reach.goto" $CHECKS --show-properties 2>/dev/null |
@@ -665,13 +745,168 @@ reachable() {
         ! grep -q 'reachable: .*: SUCCESS$' "$2.reach.log"
 }
 
+# coverage NAME OUT: 0 if every branch of the code under proof is reachable
+# under the proof's own assumptions. Runs `cbmc --cover branch` on the same
+# instrumented OUT.goto the proof checked, so contracts, replacements, loop
+# contracts and unwinding are identical. Cover mode turns the program's
+# assertions into assumptions, which excludes no path once the proof has
+# passed; for the same reason the CHECKS flags are left out (as assumptions
+# they only enlarge the formula: lzfse_encode_matches ran out of 12 GiB with
+# them, and needs 0.3 GiB without). --cover drops --unwinding-assertions,
+# which the proof already checked.
+#
+# Scope: goals in files under crates/*/csrc, outside contract::* functions
+# and the bodies DFCC generates: for replaced callees, and for an enforced F,
+# whose wrapper (requires/ensures checks) keeps the name F while the body
+# moves to F_wrapped_for_contract_checking; keys use F for that body.
+#
+# DFCC adds branches inside codec functions, attributed to codec lines
+# (write-set NULL checks, havoc targets, the loop base/step switch). They
+# are identified mechanically by their guard: it reads a DFCC-generated
+# local, named FUNCTION::__NAME with no block-scope number (source locals are
+# F::N::name and csrc has no __-prefixed parameters), or a __CPROVER_ symbol.
+# Loop contracts also duplicate a loop's own branches into a base and a step
+# copy; a branch counts as covered if any copy is.
+#
+# Key: PROOF FILE:FUNCTION:LINE:DIRECTION, DIRECTION being CBMC's for the
+# goto IF (true = jump taken) or "entry". An uncovered key fails the proof
+# unless coverage/allowlist lists it with a reason; an entry that no
+# longer matches an uncovered goal also fails.
+COVERAGE_ALLOW=${PROOF_COVERAGE_ALLOW:-"$PROOFS/coverage/allowlist"}
+COVER_FLAGS="--object-bits 10 --sat-solver cadical"
+coverage() {
+    eval rep=\$${1}_replace enf=\$${1}_enforce
+    unwind_flags "$1"
+    cov_flags=$(printf '%s\n' "$extra_cbmc" | sed 's/--unwinding-assertions//g')
+    # shellcheck disable=SC2086
+    cbmc "$2.goto" $COVER_FLAGS $cov_flags --cover branch --show-goto-functions \
+        >"$2.cover.goto.txt" 2>&1 || return 1
+    rc=0
+    # shellcheck disable=SC2086
+    limit cbmc "$2.goto" $COVER_FLAGS $cov_flags --cover branch --slice-formula \
+        >"$2.cover.log" 2>&1 || rc=$?
+    echo "$rc" >"$2.cover.exit"
+    grep -q '^\*\* [0-9]* of [0-9]* covered' "$2.cover.log" || {
+        echo "coverage run incomplete (exit $rc)" >"$2.coverage.txt"; return 1; }
+    awk -v proof="$1" -v root="$ROOT/" -v rep=" $rep " -v enf="$enf" '
+        function src(f, l,    path, s, i, t) {
+            path = root f
+            if (!((path, l) in srcline)) {
+                i = 0; s = "(no such line)"
+                while ((getline t < path) > 0) if (++i == l) { s = t; break }
+                close(path)
+                gsub(/^[ \t]+|[ \t]+$/, "", s)
+                srcline[path, l] = s
+            }
+            return srcline[path, l]
+        }
+        FILENAME == ARGV[1] {
+            if ($0 ~ /^ *\/\/ [0-9]+ file /) {
+                fn = ""
+                for (i = 1; i <= NF; i++) if ($i == "function") fn = $(i + 1)
+            } else if ($0 ~ /^ *([0-9]+: )?ASSERT / && fn != "") {
+                c = index($0, " // ")
+                g = substr($0, c + 4)
+                t = $0; sub(/^ *([0-9]+: )?ASSERT /, "", t); t = substr(t, 1, index(t, " // ") - 1)
+                if (g ~ /^block [0-9]+ branch (true|false)$/) {
+                    split(g, w, " "); guard[fn, w[2], w[4]] = t
+                }
+            }
+            next
+        }
+        FILENAME == ARGV[2] {
+            if ($0 !~ /^\[[^]]*\.coverage\.[0-9]+\] file /) next
+            sub(/^\[[^]]*\] /, "")
+            file = $2; line = $4; fn = $6
+            st = $NF
+            if ($7 == "entry") { dir = "entry"; g = "" }
+            else {
+                dir = $10; sub(/:$/, "", dir)
+                if (!((fn, $8, dir) in guard)) { print "goal not found in the goto dump: " $0; bad = 1; next }
+                g = guard[fn, $8, dir]
+            }
+            if (index(file, root) == 1) file = substr(file, length(root) + 1)
+            if (file !~ /^crates\/[^\/]+\/csrc\//) next
+            if (fn ~ /^contract::/ || index(rep, " " fn " ") || fn == enf) next
+            sub(/_wrapped_for_contract_checking$/, "", fn)
+            key = file ":" fn ":" line ":" dir
+            if (g ~ /[A-Za-z0-9_$]::__[A-Za-z0-9_]|__CPROVER_/) { instr[key] = 1; next }
+            k = key SUBSEP g
+            if (!(k in seen)) { seen[k] = 1; order[++n] = k }
+            if (st == "SATISFIED") cov[k] = 1
+            next
+        }
+        /^[ \t]*(#|$)/ { next }
+        $1 == proof {
+            if (NF < 3) { print "allowlist entry without a reason: " $0; bad = 1; next }
+            allow[$2] = 1
+        }
+        END {
+            for (i = 1; i <= n; i++) {
+                split(order[i], kg, SUBSEP)
+                if (order[i] in cov) { printf "covered     %s  %s\n", kg[1], kg[2]; covered++; continue }
+                if (kg[1] in allow) { used[kg[1]] = 1; allowed++; printf "allowlisted %s  %s\n", kg[1], kg[2]; continue }
+                printf "UNCOVERED   %s  %s\n", kg[1], kg[2]; bad = 1; uncovered++
+                unc[kg[1]] = 1
+            }
+            # A stale entry fails. To relocate it after line drift, list the
+            # uncovered goals in the same file, function and direction.
+            for (a in allow) if (!(a in used)) {
+                split(a, p, ":")
+                printf "STALE       %s (allowlisted but covered or absent)\n", a; bad = 1
+                printf "            line %s now reads: %s\n", p[3], src(p[1], p[3])
+                for (u in unc) {
+                    split(u, q, ":")
+                    if (q[1] == p[1] && q[2] == p[2] && q[4] == p[4] && !(u in allow))
+                        printf "            uncovered in the same function: %s  (line %s: %s)\n", u, q[3], src(q[1], q[3])
+                }
+            }
+            ni = 0; for (a in instr) ni++
+            printf "summary: %d goals in scope, %d covered, %d uncovered, %d allowlisted; %d instrumentation keys ignored\n", \
+                n, covered + 0, uncovered + 0, allowed + 0, ni
+            exit bad
+        }' "$2.cover.goto.txt" "$2.cover.log" "$COVERAGE_ALLOW" >"$2.coverage.txt"
+}
+
 # Main verification and reachability run serially by default to limit memory.
 # PROOF_PARALLEL_REACH=1 runs them together when enough memory is available.
+# Result cache. A proof's outcome is a function of its instrumented GOTO
+# programs (main and reachability), the CBMC version and flags, the gate
+# code in this file and its coverage allowlist entries. The key hashes all
+# of them; a hit restores the logs of the earlier passing run instead of
+# solving again. Only passes are cached. PROOF_CACHE=off disables it.
+CACHE=${PROOF_CACHE:-"$ROOT/harness/build/proof-cache"}
+CACHED_FILES="log reach.log cover.log coverage.txt exit reach.exit cover.exit"
+cache_key() {
+    unwind_flags "$1"
+    {
+        sha256sum <"$2.goto"
+        sha256sum <"$2.reach.goto"
+        cbmc --version
+        printf '%s\n' "$CHECKS" "$extra_cbmc" "${COVER_FLAGS:-}" "coverage=${PROOF_COVERAGE:-1}"
+        sed -n '/^source_manifest() {/,/^MUTANTS=/p' "$0"
+        grep "^$1 " "${PROOF_COVERAGE_ALLOW:-$PROOFS/coverage/allowlist}" 2>/dev/null || true
+    } | sha256sum | cut -d ' ' -f1
+}
+
 run_proof() {
     p=$1
     start=$(date +%s)
     source_manifest "$p" > "$WORK/$p.sources.sha256"
     build "$p" "$WORK/$p"
+    build "$p" "$WORK/$p.reach" "" -DPROOF_REACH
+    REACH_PREBUILT=$p
+    key=""
+    if [ "$CACHE" != off ]; then
+        key=$(cache_key "$p" "$WORK/$p")
+        if [ -f "$CACHE/$key/pass" ]; then
+            for f in $CACHED_FILES; do
+                [ ! -f "$CACHE/$key/$f" ] || cp "$CACHE/$key/$f" "$WORK/$p.$f"
+            done
+            echo "ok    $p (cached $key)"
+            return 0
+        fi
+    fi
     reach_pid=""
     if [ "${PROOF_PARALLEL_REACH:-0}" -eq 1 ]; then
         reachable "$p" "$WORK/$p" &
@@ -690,19 +925,42 @@ run_proof() {
         echo "FAIL  $p: reachability check incomplete or unreachable"
         return 1
     fi
+    # PROOF_COVERAGE=0 skips the branch-coverage gate for a local run.
+    cov_files=""
+    if [ "${PROOF_COVERAGE:-1}" != 0 ]; then
+        if ! coverage "$p" "$WORK/$p"; then
+            echo "FAIL  $p: branch coverage"
+            grep -v '^\(allowlisted\|covered\)' "$WORK/$p.coverage.txt" | sed 's/^/      /'
+            echo "      log: $WORK/$p.cover.log"
+            return 1
+        fi
+        cov_files="$WORK/$p.cover.log $WORK/$p.coverage.txt"
+    fi
     source_manifest "$p" > "$WORK/$p.sources-after.sha256"
     if ! cmp -s "$WORK/$p.sources.sha256" "$WORK/$p.sources-after.sha256"; then
         echo "FAIL  $p: sources changed during verification; rerun an immutable snapshot"
         return 1
     fi
+    # shellcheck disable=SC2086
     sha256sum "$WORK/$p.goto" "$WORK/$p.reach.goto" \
-        "$WORK/$p.log" "$WORK/$p.reach.log" > "$WORK/$p.results.sha256"
+        "$WORK/$p.log" "$WORK/$p.reach.log" $cov_files > "$WORK/$p.results.sha256"
     eval defs=\$${p}_defs enf=\$${p}_enforce rep=\$${p}_replace unw=\$${p}_unwind aux=\$${p}_aux_unwind flags=\$${p}_cbmc_flags
     printf '%s\n' "cbmc=$(cbmc --version)" "cflags=$SIGNED_CHAR" "defines=$defs" "enforce=$enf" \
         "replace=$rep" "unwind=$unw" "aux_unwind=$aux" "flags=$flags" \
+        "coverage=${PROOF_COVERAGE:-1}" \
         "cbmc_command=cbmc $CHECKS $(unwind_flags "$p"; echo "$extra_cbmc")" \
         > "$WORK/$p.configuration.txt"
-    echo "ok    $p ($(( $(date +%s) - start ))s wall; $(stats "$WORK/$p.log"))"
+    cov=""
+    [ -z "$cov_files" ] || cov="; $(tail -n 1 "$WORK/$p.coverage.txt" | sed 's/^summary: //; s/;.*//')"
+    if [ -n "$key" ]; then
+        mkdir -p "$CACHE/$key.tmp.$$"
+        for f in $CACHED_FILES; do
+            [ ! -f "$WORK/$p.$f" ] || cp "$WORK/$p.$f" "$CACHE/$key.tmp.$$/$f"
+        done
+        echo "$p" >"$CACHE/$key.tmp.$$/pass"
+        mv "$CACHE/$key.tmp.$$" "$CACHE/$key" 2>/dev/null || true
+    fi
+    echo "ok    $p ($(( $(date +%s) - start ))s wall; $(stats "$WORK/$p.log")$cov)"
 }
 
 # Each mutant is a known bug: NAME|PROOF|FILE|sed expression. The proof
@@ -733,8 +991,12 @@ lzfse_resume_loses_literal|lzfse_lmd_resume|lzfse_decode_hot.h|s/bs->l_value = L
 lzfse_resume_rewinds_dst|lzfse_lmd_resume|lzfse_decode_hot.h|/DestinationBufferIsFull:/,/return LZFSE_STATUS_DST_FULL;/s/s->dst = dst;/s->dst = s->dst_begin;/
 lzfse_tuples_no_l_check|lzfse_lmd_resume_tuples|lzfse_decode_hot.h|s/      if ((size_t)L >= (size_t)(lit_end - lit)) {/      if (0) {/
 lzfse_tuples_no_d_check|lzfse_lmd_resume_tuples|lzfse_decode_hot.h|s/if ((uint64_t)((int64_t)D - 1) >= (uint64_t)(dst - dst_begin) + (uint64_t)L)/if (D <= 0)/
-lzfse_v1_no_available_check|lzfse_decode_v1|lzfse_decode_base.c|s/^      header_size > available)$/      0)/
-lzfse_parser_pointer_past_end|lzfse_declared_len_short|lzfse_decode_base.c|/int lzfse_declared_len(/,$s/if ((size_t)(src_end - src) < 4)/if (src + 4 > src_end)/
+lzfse_tuples_big_budget|lzfse_lmd_resume_tuples3|lzfse_decode_hot.h|s#/ LZFSE_DECODE_L_MAX_VALUE;#/ (LZFSE_DECODE_L_MAX_VALUE - 1);#
+lzfse_tuples_l_value_past_limit|lzfse_lmd_resume_tuples|lzfse_fse.h|/__CPROVER_ensures(__CPROVER_return_value <=$/{n;s/table_offset == 0 ? 315/table_offset == 0 ? 316/;}
+fse_literal_wrong_sum|fse_init_decoder_table|lzfse_fse.c|/^int fse_init_decoder_table(/,/^}/s/sum_of_freq += freq\[i\];/sum_of_freq += freq[i] + 1;/
+fse_value_wrong_sum|fse_init_value_decoder_table|lzfse_fse.c|/^int fse_init_value_decoder_table(/,/^}/s/sum_of_freq += freq\[i\];/sum_of_freq += freq[i] + 1;/
+lzfse_v1_no_available_check|lzfse_decode_v1_exact|lzfse_decode_base.c|s/^      header_size > available)$/      0)/
+lzfse_parser_pointer_past_end|lzfse_declared_len|lzfse_decode_base.c|/int lzfse_declared_len(/,$s/if ((size_t)(src_end - src) < 4)/if (src + 4 > src_end)/
 lzfse_declared_len_alias_wrong_total|lzfse_declared_len_alias|lzfse_decode_base.c|/int lzfse_declared_len(/,$s/\*out_len = total;/\*out_len = SIZE_MAX;/
 lzvn_resume_no_dprev_bound|lzvn_decode_resume|lzvn_decode_base.h|s/__CPROVER_ensures(state->d_prev >= 0 && (size_t)state->d_prev <=/__CPROVER_ensures(1 || (size_t)state->d_prev <=/
 lzvn_null_empty_destination|crushlzvn_decode_buffer|crushlzvn.c|s/if (dst_size == 0) dst = \&empty_dst;/if (0) dst = \&empty_dst;/
@@ -752,17 +1014,16 @@ fse_value_symbol_over_limit|fse_value_symbol_bounds|lzfse_internal.h|s/131068, 1
 fse_value_store_skips_row|fse_l_table_coverage|lzfse_fse.c|s/LZFSE_STORE_VALUE_ROW(t + tp + j0 + j, e, j < f - j0);/LZFSE_STORE_VALUE_ROW(t + tp + j0 + j + 1, e, j < f - j0);/
 fse_value_wrong_value|fse_value_decode_u32|lzfse_fse.h|s/return (uint32_t)entry.vbase +/return (uint32_t)entry.vbase + 1 +/
 lzvn_end_pointer_past_end|lzvn_emit_end_exact|lzvn_encode_base.c|s/if ((size_t)(state->dst_end - state->dst) < 8)/if (state->dst_end < state->dst + 8)/
-lzvn_match_pointer_past_end|emit_match_tail|lzvn_encode_base.c|/LZVN_INLINE unsigned char [*]emit(/,/static inline int32_t offset_to_s32/s/if ((size_t)(q1 - q) <= 8)/if (q + 8 >= q1)/
-lzvn_literal_pointer_past_end|emit_literal_tail|lzvn_encode_base.c|/LZVN_INLINE unsigned char [*]emit_literal(/,/CrushLZVN cost model/s/if ((size_t)(q1 - q) <= L + 10)/if (q + L + 10 >= q1)/
 lzvn_fast_find_no_ref_guard|crushlzfse_fast_find|fast_match.h|s/mpos > anchor \&\& mref > 0/mpos > anchor/
 lzvn_fast_stride_unclamped|lzvn_fast_skip_step|lzvn_encode_base.c|s/return step < max_stride ? step : max_stride;/return step;/
 lzvn_pareto_row_shift|lzvn_pareto_insert|lzvn_encode_base.c|s/p->slots + (size_t)pos \* (size_t)k_cap;/p->slots + (size_t)pos * (size_t)k_cap + 1;/
+lzvn_match_cost_unbounded|lzvn_match_op_cost|lzvn_encode_base.c|s/  if (M <= 4) return (D == D_prev ? 1 : ((D < 1536) ? 2 : 3)) + L;/  if (M <= 4) return (D == D_prev ? 1 : ((D < 1536) ? 2 : 3)) + L + 8 * M;/
 lzvn_encode_buffer_no_params_check|crushlzvn_encode_buffer|crushlzvn.c|s/if (!crushlzvn_params_valid(params))/if (0)/
 lzvn_encode_buffer_no_src_limit|crushlzvn_encode_buffer|crushlzvn.c|s/if (src_size > (size_t)LZVN_ZOPT_BLOCK_SIZE)/if (0)/
-lzvn_encode_buffer_bad_scratch_check|crushlzvn_encode_buffer|crushlzvn.c|s/if (scratch && scratch_size < crushlzvn_scratch_size(params))/if (0)/
+lzvn_encode_buffer_bad_scratch_check|crushlzvn_encode_buffer|crushlzvn.c|s/if (scratch && scratch_size < need)/if (0)/
 lzvn_encode_buffer_wrong_return|crushlzvn_encode_buffer|crushlzvn.c|s/return out;/return dst_size + 1;/
 lzvn_greedy_carve_overlap|crushlzvn_scratch|crushlzvn.c|s/off = align8(off + n_hash \* (size_t)hash_width \* sizeof(int32_t));/off = align8(off);/
-lzvn_greedy_caller_overlap|crushlzvn_encode_buffer|crushlzvn.c|s/off = align8(off + n_hash \* (size_t)hash_width \* sizeof(int32_t));/off = align8(off);/
+lzvn_greedy_caller_overlap|crushlzvn_encode_block_greedy|crushlzvn.c|s/off = align8(off + n_hash \* (size_t)hash_width \* sizeof(int32_t));/off = align8(off);/
 lzvn_alt_carve_overlap|crushlzvn_scratch|crushlzvn.c|s/alt_off = align8(alt_off + alt_n \* (size_t)CRUSHLZVN_OPTIMAL_ALT_HASH_WIDTH \* sizeof(int32_t));/alt_off = align8(alt_off);/
 lzvn_literal_buffer_no_null_check|lzvn_encode_literal_only_buffer|lzvn_encode_base.c|s/if (!dst || !src)/if (0)/
 lzvn_literal_buffer_wrong_return|lzvn_encode_literal_only_buffer|lzvn_encode_base.c|s/return (size_t)(end - q);/return dst_size + 1;/
@@ -772,7 +1033,8 @@ lzvn_fast_buffer_wrong_result|lzvn_encode_fast_buffer|lzvn_encode_base.c|s/retur
 lzvn_greedy_buffer_no_min_dst|lzvn_encode_greedy_wide_buffer|lzvn_encode_base.c|s/if (dst_size < LZVN_ENCODE_MIN_DST_SIZE)/if (0)/
 lzvn_greedy_buffer_no_src_limit|lzvn_encode_greedy_wide_buffer|lzvn_encode_base.c|s/if (src_size > LZVN_ENCODE_MAX_SRC_SIZE)/if (0)/
 lzvn_greedy_buffer_dst_overflow|lzvn_encode_greedy_wide_buffer|lzvn_encode_base.c|s/state.dst_end = (unsigned char \*)dst + dst_size;/state.dst_end = (unsigned char *)dst + dst_size + 1;/
-lzvn_greedy_buffer_wrong_return|lzvn_encode_greedy_wide_buffer|lzvn_encode_base.c|s/return (size_t)(LZVN_OFFSET(state.dst) - LZVN_OFFSET(state.dst_begin));/return dst_size + 1;/
+lzfse_d_symbol_past_table|lzfse_d_symbol|lzfse_encode_tables.h|s/return 4 \* n - 8 + ((x >> (n - 2)) \& 3);/return 4 * n - 7 + ((x >> (n - 2)) \& 3);/
+lzvn_greedy_buffer_wrong_return|lzvn_encode_greedy_wide_buffer|lzvn_encode_base.c|/^size_t lzvn_encode_greedy_wide_buffer(/,/^}/s/return (size_t)(state.dst - state.dst_begin);/return dst_size + 1;/
 lzvn_greedy_signed_slot|lzvn_greedy_wide_step|lzvn_encode_base.c|s/return (lzvn_offset)(uint32_t)x;/return (lzvn_offset)x;/
 lzvn_greedy_cursor_unreduced|lzvn_greedy_wide_step|lzvn_encode_base.c|s/uint32_t cursor = (meta \& 0xFFu) % (uint32_t)hash_width;/uint32_t cursor = meta \& 0xFFu;/
 lzvn_greedy_any_src_begin|lzvn_greedy_wide_step|lzvn_encode_base.c|s/state->src_begin == 0 \&\& state->src_begin <= state->src_current \&\&/0 <= state->src_begin \&\& state->src_begin <= state->src_current \&\&/
@@ -813,9 +1075,21 @@ lzfse_push_match_wrong_status|lzfse_push_match|lzfse_encode_base.c|/static.*int 
 lzfse_push_match_corrupt_dst|lzfse_push_match|lzfse_encode_base.c|/static.*int lzfse_push_match(/,/^}/s/return LZFSE_STATUS_OK;/do { s->dst = s->dst_end + 1; return 0; } while (0);/
 lzfse_push_match_corrupt_buf|lzfse_push_match|lzfse_encode_base.c|/static.*int lzfse_push_match(/,/^}/s/return LZFSE_STATUS_OK;/do { s->dst_begin = NULL; return 0; } while (0);/
 lzfse_push_match_corrupt_literal|lzfse_push_match|lzfse_encode_base.c|/static.*int lzfse_push_match(/,/^}/s/return LZFSE_STATUS_OK;/do { s->src_literal = s->src_end + 1; return 0; } while (0);/
+lzfse_push_match_l_past_max|lzfse_push_match|lzfse_encode_base.c|s/while (L > LZFSE_ENCODE_MAX_L_VALUE) {/while (L > LZFSE_ENCODE_MAX_L_VALUE + 1) {/
+lzfse_push_match_m_past_max|lzfse_push_match|lzfse_encode_base.c|s/while (M > LZFSE_ENCODE_MAX_M_VALUE) {/while (M > LZFSE_ENCODE_MAX_M_VALUE + 1) {/
+lzfse_backend_match_bad_second_m|lzfse_backend_match|lzfse_encode_base.c|/static int lzfse_backend_match(/,/^}/s/if (lzfse_push_match(s, match) == LZFSE_STATUS_OK)/if (lzfse_push_match(s, match) == LZFSE_STATUS_OK \&\& (s->n_matches < 2 || (s->m_values[1] = 2360)))/
+lzfse_backend_literals_far_d|lzfse_backend_literals|lzfse_encode_base.c|s/match.ref = match.pos - 1;/match.ref = match.pos - 262140;/
+crushlzfse_fast_skip_no_cap|crushlzfse_fast_skip|lzfse_encode_base.c|s/\*ip += step < max_step ? step : max_step;/*ip += step;/
+crushlzfse_fast_skip_no_probed|crushlzfse_fast_skip|lzfse_encode_base.c|s/lzfse_offset step = probed + ((\*ip - anchor) >> skip_shift);/lzfse_offset step = (*ip - anchor) >> skip_shift;/
+crushlzfse_fast_skip_wrong_status|crushlzfse_fast_skip|lzfse_encode_base.c|/crushlzfse_fast_skip(lzfse_encoder_state \*s/,/^}/s/return LZFSE_STATUS_OK;/return -99;/
 lzfse_encode_matches_wrong_status|lzfse_encode_matches|lzfse_encode_base.c|/static.*int lzfse_encode_matches(/,/^}/s/return LZFSE_STATUS_OK;/return -99;/
 lzfse_encode_matches_corrupt_dst|lzfse_encode_matches|lzfse_encode_base.c|/static.*int lzfse_encode_matches(/,/^}/s/return LZFSE_STATUS_OK;/do { s->dst = s->dst_end + 1; return 0; } while (0);/
 lzfse_encode_matches_corrupt_buf|lzfse_encode_matches|lzfse_encode_base.c|/static.*int lzfse_encode_matches(/,/^}/s/return LZFSE_STATUS_OK;/do { s->dst_begin = NULL; return 0; } while (0);/
+lzfse_d_symbol_off_by_one|lzfse_encode_symbols|lzfse_encode_tables.h|s/return 4 \* n - 8 + ((x >> (n - 2)) \& 3);/return 4 * n - 7 + ((x >> (n - 2)) \& 3);/
+lzfse_encoder_offset_skips_state|lzfse_fast_encoder_entry|lzfse_fse.c|/^void fse_init_encoder_table(/,/^}/s/offset += f;/offset += f + 1;/
+lzfse_encoder_k_too_small|lzfse_fast_encoder_entry|lzfse_fse.c|/^void fse_init_encoder_table(/,/^}/s/__builtin_clz(f) - n_clz;/__builtin_clz(f) - n_clz - 1;/
+lzfse_v1_freq_code_too_wide|lzfse_encode_v1_header|lzfse_encode_base.c|/lzfse_encode_v1_freq_value(int value/,/^}/s/\*nbits = 14;/*nbits = 17;/
+lzfse_v1_freq_start_late|lzfse_encode_v1_header|lzfse_encode_base.c|/^lzfse_encode_v1_freq_table(/,/^}/s/uint8_t \*dst = \&(out->freq\[0\]);/uint8_t *dst = \&(out->freq[100]);/
 lzfse_table_builder_corrupt_lit|lzfse_table_builder_bridge|lzfse_internal.h|s/(((uint32_t)1 << ((e) \& 0xff)) - 1) < 1024/(((uint32_t)1 << ((e) \& 0xff)) - 1) < 512/
 lzfse_table_builder_corrupt_l|lzfse_table_builder_bridge|lzfse_internal.h|s/(uint32_t)(NSTATES)/(uint32_t)(NSTATES >> 1)/
 lzfse_table_builder_corrupt_bits|lzfse_table_builder_bridge|lzfse_internal.h|s/(e).total_bits >= (e).value_bits/(e).total_bits > (e).value_bits/
@@ -874,6 +1148,11 @@ zbm_diff_wrong_shift|zbm_diff_bitmap_correct|libzbitmap.c|s/t \* 0x0102040810204
 zbm_fast_skip_no_progress|zbm_fast_skip|libzbitmap.c|s/return 8 + 8 \* (size_t)(failures >> shift);/return 8 * (size_t)(failures >> shift);/
 zbm_fast_hash_wide|zbm_fast_hash8|libzbitmap.c|s/return (key \* 0x9E3779B1u) >> sh;/return (key * 0x9E3779B1u) >> (sh - 1);/
 zbm_fast_score_overread|zbm_fast_score|libzbitmap.c|s/zbm_load_u64(src - dd\[j\]))/zbm_load_u64(src - dd[j] - 1))/
+zbm_fast_score_neon_overread|zbm_fast_score_neon|libzbitmap.c|s/zbm_load_u64(src - dd\[2 \* p\])),/zbm_load_u64(src - dd[2 * p] - 1)),/
+zbm_fast_score_neon_cost_overlap|zbm_fast_score_neon|libzbitmap.c|s/vshlq_n_u32(c, 20)/vshlq_n_u32(c, 12)/
+zbm_fast_score_sse_overread|zbm_fast_score_sse|libzbitmap.c|s/(src - dd\[2 \* p\])),/(src - dd[2 * p] - 1)),/
+zbm_fast_score_sse_cost_overlap|zbm_fast_score_sse|libzbitmap.c|s/_mm_slli_epi32(cost, 20)/_mm_slli_epi32(cost, 12)/
+zbm_fast_hash_neon_wide|zbm_fast_hash8_neon|libzbitmap.c|s/vdupq_n_s32(-sh)/vdupq_n_s32(1 - sh)/
 zbm_pack8_overrun|zbm_pack8|crush_simd.h|s/for (int i = 0; i < 8; i++)/for (int i = 0; i < 9; i++)/
 zbm_tab_bits_no_cap|zbm_tab_bits|libzbitmap.c|s/return need < hash_bits ? need : hash_bits;/return need;/
 zbm_fast_index_overread|zbm_fast_prepare_index|libzbitmap.c|s/for(; p + 8 <= chunk_start; p += 8)/for(; p + 7 <= chunk_start; p += 8)/
@@ -940,6 +1219,7 @@ zbm_encoder_top_bad_index|zbm_encoder_top|libzbitmap.c|s/state->usecnts\[tops\[i
 zbm_single_chunk_no_dest_check|zbm_compress_single_chunk|libzbitmap.c|s/if(max_chunk_sz > state->dest_left)/if(0)/
 zbm_single_chunk_no_tie_fallback|zbm_compress_single_chunk|libzbitmap.c|s/if(!err && state->written >= max_chunk_sz)/if(0)/
 zbm_single_chunk_bad_header_len|zbm_compress_single_chunk|libzbitmap.c|s/decmp_hdr->len = zbm_u32_to_u24(state->written);/decmp_hdr->len = zbm_u32_to_u24(state->written - 1);/
+zbm_single_chunk_no_empty_guard|zbm_compress_single_chunk|libzbitmap.c|s/err = state->decmp_len ? build_chunk(state) : ZBM_CANT_COMPRESS;/err = build_chunk(state);/
 zbm_encode_chunk_no_magic|crushlzbitmap_encode_chunk|libzbitmap.c|s/if(index == 0) {/if(0) {/
 zbm_encode_chunk_no_index_overflow|crushlzbitmap_encode_chunk|libzbitmap.c|s/if(offset >> CRUSHLZBITMAP_CHUNK_SIZE_BITS != index) {/if(0) {/
 zbm_encode_chunk_no_dest_advance|crushlzbitmap_encode_chunk|libzbitmap.c|s/state->prewritten += state->written;/state->prewritten += 0;/

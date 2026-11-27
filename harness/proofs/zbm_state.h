@@ -13,6 +13,8 @@ uint32_t nondet_u32(void);
 uint16_t nondet_u16(void);
 int nondet_int(void);
 _Bool nondet_bool(void);
+/* A symbolic struct, so every read sees the same unconstrained bytes. */
+crushlzbitmap_params nondet_params(void);
 
 static uint8_t *zbm_any_buffer(size_t *size)
 {

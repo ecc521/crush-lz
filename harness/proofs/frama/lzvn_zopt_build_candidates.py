@@ -6,6 +6,13 @@ import sys
 sys.dont_write_bytecode = True
 from wp_common import verify
 
+TRANSFORMED = {
+    'lzvn_zopt_build_candidates':
+        'the two memset calls become proof_fill_i32(bt_head, -1, 1 << root_bits) and '
+        'proof_zero_u16(cand_count, end_pos), whose contracts state the same footprint and the '
+        'values memset writes (0xFF bytes are int32 -1, zero bytes are uint16 0); both calls are asserted verbatim',
+}
+
 
 def generate(source, mutant=None):
     start = source.index('{\n  const int32_t cstride = z->cand_capacity;\n  const uint32_t root_bits = bt_root_bits((uint32_t)z->hash_bits, (size_t)end_pos);')
@@ -75,12 +82,11 @@ def generate(source, mutant=None):
     call_replacement = r'''    /*@ assert \valid(out_len + (0 .. cstride - 1)) && \valid(out_dist + (0 .. cstride - 1)); */
     /*@ assert \separated(z, out_len + (0 .. cstride - 1), out_dist + (0 .. cstride - 1),
                           z->bt_son + (0 .. 2 * (i + 1)), z->bt_head + (0 .. (1 << \at(z->hash_bits, Pre)) - 1)); */
-    uint32_t h = bt_hash3(src + i, root_bits);
-    /*@ assert 0 <= h < (1 << \at(z->hash_bits, Pre)); */
-    /*@ assert \subset(z->bt_head + h, z->bt_head + (0 .. (1 << \at(z->hash_bits, Pre)) - 1)); */
+    /*@ assert \forall integer h; 0 <= h < (1 << root_bits) ==>
+          \subset(z->bt_head + h, z->bt_head + (0 .. (1 << \at(z->hash_bits, Pre)) - 1)); */
     int n = bt_insert_find(src, i, limit, z->search_depth, LZVN_ENCODE_MAX_DISTANCE,
                            LZVN_ZOPT_MIN_MATCH_LEN, (uint32_t)real_room, z->bt_son,
-                           z->bt_head + h, ml, md, &longest,
+                           z->bt_head + bt_hash3(src + i, root_bits), ml, md, &longest,
                            &longest_dist);'''
     fn_body = fn_body.replace(call_target, call_replacement)
 
@@ -114,11 +120,11 @@ def generate(source, mutant=None):
 /*@ requires \valid(z);
     requires 0 <= end_pos <= 65536;
     requires 0 <= src_end <= 65536 + 64;
-    requires (lzvn_offset)end_pos + 4 <= src_end;
     requires 1 <= z->cand_capacity <= 64;
     requires 10 <= z->hash_bits <= 20;
     requires z->search_depth >= 0;
     requires \valid(z->cand_count + (0 .. end_pos - 1));
+    requires \object_pointer(z->cand_count);
     requires \valid(z->cand_len + (0 .. end_pos * z->cand_capacity - 1));
     requires \valid(z->cand_dist + (0 .. end_pos * z->cand_capacity - 1));
     requires \valid(z->bt_son + (0 .. 2 * end_pos + 1));
@@ -169,52 +175,82 @@ typedef struct {
   uint16_t *cand_count;
 } lzvn_zopt_scratch;
 
-/*@ axiomatic StrideBounds {
-      axiom size_t_mult:
+/*@
+      lemma size_t_mult:
         \forall integer a, integer b;
           0 <= a <= 65536 && 0 <= b <= 64 ==>
           (size_t)a * (size_t)b == a * b;
 
-      axiom elem_subset_range:
+      lemma elem_subset_range:
         \forall int32_t *base, integer i, integer n;
           0 <= i < n ==>
           \subset(base + i, base + (0 .. n - 1));
 
-      axiom stride_range:
+      lemma stride_range:
         \forall integer i, integer end_pos, integer stride;
           0 <= i < end_pos && 0 < stride ==>
           0 <= i * stride && (i + 1) * stride - 1 < end_pos * stride;
 
-      axiom cand_valid:
+      lemma cand_valid:
         \forall int32_t *base, integer i, integer cstride, integer end_pos;
           0 <= i < end_pos && 0 < cstride &&
           \valid(base + (0 .. end_pos * cstride - 1)) ==>
           \valid(base + i * cstride + (0 .. cstride - 1));
 
-      axiom cand_separated:
+      lemma cand_separated:
         \forall lzvn_zopt_scratch *z, int32_t *base, integer i, integer cstride, integer end_pos;
           0 <= i < end_pos && 0 < cstride &&
           \separated(z, base + (0 .. end_pos * cstride - 1)) ==>
           \separated(z, base + i * cstride + (0 .. cstride - 1));
 
-      axiom subslice_separated:
+      lemma slice_subset:
+        \forall int32_t *a, integer off, integer len, integer n;
+          0 <= off && off + len <= n ==>
+          \subset(a + off + (0 .. len - 1), a + (0 .. n - 1));
+
+      lemma slice_separated:
+        \forall int32_t *a, integer off, integer len, integer n, int32_t *b, integer m;
+          0 <= off && off + len <= n &&
+          \separated(a + (0 .. n - 1), b + (0 .. m - 1)) ==>
+          \separated(a + off + (0 .. len - 1), b + (0 .. m - 1));
+
+      lemma stride_slice:
+        \forall integer i, integer end_pos, integer stride;
+          0 <= i < end_pos && 0 < stride ==>
+          0 <= i * stride && i * stride + stride <= end_pos * stride;
+
+      lemma subslice_separated:
         \forall int32_t *a, integer i, integer stride, integer n, int32_t *b, integer m;
-          0 <= i < n && 0 < stride &&
+          0 <= i < n && 0 < stride && 0 <= i * stride && i * stride + stride <= n * stride &&
           \separated(a + (0 .. n * stride - 1), b + (0 .. m - 1)) ==>
           \separated(a + i * stride + (0 .. stride - 1), b + (0 .. m - 1));
 
-      axiom cand_assigns:
+      lemma cand_assigns:
         \forall int32_t *base, integer i, integer cstride, integer end_pos;
-          0 <= i < end_pos && 0 < cstride ==>
+          0 <= i < end_pos && 0 < cstride &&
+          0 <= i * cstride && i * cstride + cstride <= end_pos * cstride ==>
           \subset(base + i * cstride + (0 .. cstride - 1),
                   base + (0 .. end_pos * cstride - 1));
-    }
 */
 
-/*@ axiomatic ShiftBounds {
-      axiom hash_bits_pow:
+/*@
+    lemma pow2_10: \forall integer b; b == 10 ==> (1 << b) == 1024;
+    lemma pow2_11: \forall integer b; b == 11 ==> (1 << b) == 2048;
+    lemma pow2_12: \forall integer b; b == 12 ==> (1 << b) == 4096;
+    lemma pow2_13: \forall integer b; b == 13 ==> (1 << b) == 8192;
+    lemma pow2_14: \forall integer b; b == 14 ==> (1 << b) == 16384;
+    lemma pow2_15: \forall integer b; b == 15 ==> (1 << b) == 32768;
+    lemma pow2_16: \forall integer b; b == 16 ==> (1 << b) == 65536;
+    lemma pow2_17: \forall integer b; b == 17 ==> (1 << b) == 131072;
+    lemma pow2_18: \forall integer b; b == 18 ==> (1 << b) == 262144;
+    lemma pow2_19: \forall integer b; b == 19 ==> (1 << b) == 524288;
+    lemma pow2_20: \forall integer b; b == 20 ==> (1 << b) == 1048576;
+    lemma hash_bits_cases:
+        \forall integer b; 10 <= b <= 20 ==>
+          b == 10 || b == 11 || b == 12 || b == 13 || b == 14 || b == 15 ||
+          b == 16 || b == 17 || b == 18 || b == 19 || b == 20;
+    lemma hash_bits_pow:
         \forall integer b; 10 <= b <= 20 ==> 1024 <= (1 << b) <= 1048576;
-    }
 */
 
 /*@ requires n >= 0;
@@ -275,7 +311,8 @@ def main():
     source = (root / 'crates/crushlzfse/csrc/lzvn_encode_base.c').read_text()
     output = root / 'harness/build/proofs-frama-lzvn-zopt-build-candidates'
     output.mkdir(parents=True, exist_ok=True)
-    verify('lzvn_zopt_build_candidates', generate(source), output, ['lzvn_zopt_build_candidates'], 10, split=True, timeout=60)
+    verify('lzvn_zopt_build_candidates', generate(source), output, ['lzvn_zopt_build_candidates'], 10, split=True, timeout=60,
+           transformed=TRANSFORMED)
 
     if args.mutants:
         verify('lzvn_zopt_build_candidates_wrong_scan_end',

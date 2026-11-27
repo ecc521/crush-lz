@@ -18,13 +18,19 @@ CONTRACT=r'''
 */
 '''
 LOOP=r'''
-    /*@ loop invariant \base_addr(src)==\base_addr(src_initial);
-        loop invariant 0<=src-src_initial<=src_end-src_initial;
+    /*@ loop invariant \base_addr(src)==\base_addr(\at(src,Pre));
+        loop invariant 0<=src-\at(src,Pre)<=src_end-\at(src,Pre);
         loop invariant \valid_read(src+(0 .. src_end-src-1));
         loop assigns src,total,*out_len;
         loop variant src_end-src;
     */
 '''
+
+TRANSFORMED={'lzfse_declared_len':
+    'the V2 header pointer stays a byte pointer and lzfse_decode_v1 becomes '
+    'proof_decode_v1 with the parsed header_size as a ghost argument; generate() '
+    'asserts each rewritten text occurs once, and the CBMC lzfse_declared_len target '
+    'proves the unmodified body against the same callees'}
 
 def generate(source,internal):
     types=[]
@@ -37,7 +43,6 @@ def generate(source,internal):
                       ('_BLOCK_MAGIC ' in line or re.match(r'#define LZFSE_ENCODE_\w+_SYMBOLS ',line)))
     body=source[source.index('int lzfse_declared_len('):]
     body=re.sub(r'#ifdef LZFSE_PROOF\n.*?#endif\n','',body,flags=re.S)
-    body=body.replace('  size_t total = 0;','  size_t total = 0;\n  const uint8_t *const src_initial=src;',1)
     body=body.replace('  for (;;)',LOOP+'  for (;;)',1)
     # The packed header cast changes the pointer type, not its address. WP's
     # byte/struct cast model is incomplete, so keep that boundary byte-based.
@@ -92,7 +97,8 @@ def main():
     internal=(root/'crates/crushlzfse/csrc/lzfse_internal.h').read_text()
     output=Path(args.output or root/'harness/build/proofs-frama-lzfse-declared-len')
     output.mkdir(parents=True,exist_ok=True)
-    verify('declared_len',generate(source,internal),output,['lzfse_declared_len'],50,split=True)
+    verify('declared_len',generate(source,internal),output,['lzfse_declared_len'],50,split=True,
+           transformed=TRANSFORMED)
     if args.mutants:
         for name,old,new in [
             ('missing_magic_bound','if ((size_t)(src_end - src) < 4)','if (0)'),

@@ -56,7 +56,7 @@ TSAN_BINS := $(patsubst $(HARNESS_ROOT)/conformance/%.c,$(BUILD)/tsan/%,$(THREAD
 ASAN_BINS := $(patsubst $(HARNESS_ROOT)/conformance/%.c,$(BUILD)/asan/%,$(CONFORMANCE_SRCS))
 MSAN_BINS := $(patsubst $(HARNESS_ROOT)/conformance/%.c,$(BUILD)/msan/%,$(CONFORMANCE_SRCS))
 
-.PHONY: all bench tests check check-quick asan tsan msan asan-check tsan-check msan-check sanitize fuzz proofs proofs-mutants fixtures probe clean distclean
+.PHONY: all bench tests check check-quick asan tsan msan asan-check tsan-check msan-check sanitize fuzz proofs proofs-mutants proof-gates fixtures probe clean distclean
 all: bench tests
 
 bench: $(BUILD)/bench
@@ -296,6 +296,15 @@ proofs:
 
 proofs-mutants:
 	@$(HARNESS_ROOT)/proofs/run.sh mutants
+
+# Solver-free gates: proved bodies equal shipping bodies, contracts match
+# across replacements, inventory is complete. See proofs/gates/README.md.
+proof-gates:
+	@python3 $(HARNESS_ROOT)/proofs/gates/body_match.py --json $(HARNESS_ROOT)/build/gates/body_match.json
+	@python3 $(HARNESS_ROOT)/proofs/inventory.py --strict >$(HARNESS_ROOT)/build/gates/inventory.json
+	@python3 $(HARNESS_ROOT)/proofs/replay.py self-test
+	@python3 $(HARNESS_ROOT)/proofs/frama/ghost_generalization.py --self-test
+	@python3 $(HARNESS_ROOT)/proofs/frama/ghost_generalization.py
 
 $(BUILD)/zbm_apple_probe: $(HARNESS_ROOT)/tools/zbm_apple_probe.c \
                           $(LZBITMAP_CSRC)/libzbitmap.c | $(BUILD)

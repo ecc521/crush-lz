@@ -121,6 +121,7 @@ def generate(source, mutant=None):
     requires 10 <= z->hash_bits <= 20;
     requires z->search_depth >= 0;
     requires \valid(z->cand_count + (0 .. total_len - 1));
+    requires \object_pointer(z->cand_count);
     requires \valid(z->cand_len + (0 .. total_len * cstride - 1));
     requires \valid(z->cand_dist + (0 .. total_len * cstride - 1));
     requires \valid(z->bt_son + (0 .. 2 * total_len + 1));
@@ -281,6 +282,15 @@ int bt_insert_find(const uint8_t *src, int32_t pos, uint32_t limit,
     return header + body
 
 
+TRANSFORMED = {
+    'lzfse_zopt_build_candidates':
+        'the memset of head (0xFF) and of cand_count (0) become proof_fill_i32 '
+        '(every int32 -1) and proof_zero_u16 (every uint16 0) with the same '
+        'footprints; bt_hash3 is hoisted into a local h so the head + h bound can '
+        'be asserted. generate() asserts all three shipping statements verbatim.',
+}
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--mutants', action='store_true')
@@ -289,7 +299,8 @@ def main():
     source = (root / 'crates/crushlzfse/csrc/lzfse_encode_base.c').read_text()
     output = root / 'harness/build/proofs-frama-lzfse-zopt-build-candidates'
     output.mkdir(parents=True, exist_ok=True)
-    verify('lzfse_zopt_build_candidates', generate(source), output, ['lzfse_zopt_build_candidates'], 10, split=True)
+    verify('lzfse_zopt_build_candidates', generate(source), output, ['lzfse_zopt_build_candidates'], 10,
+           split=True, transformed=TRANSFORMED)
 
     if args.mutants:
         verify('lzfse_zopt_build_candidates_wrong_search_end',

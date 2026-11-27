@@ -8,9 +8,10 @@ The CBMC contract that callers consume (LZVN_DECODE_CONTRACT in
 lzvn_decode_base.h) is translated clause by clause into ACSL and attached to a
 wrapper that only calls lzvn_decode. WP then proves, over the same C state,
 that the CBMC precondition implies this proof's precondition and that this
-proof's postcondition and frame imply the CBMC ones. The translation is a fixed
-primitive table (CBMC_TO_ACSL, OFFSET_PAIR); the CBMC object-size bound is the
-one model assumption added.
+proof's postcondition and frame imply the CBMC ones. The translation is cbmc_acsl's fixed
+primitive table; the CBMC object-size bound is the one model assumption added.
+Callee contracts (copies, load2, extract, the sml_d distance) are translated
+from the CBMC contracts their targets enforce, by the same table.
 """
 from pathlib import Path
 import argparse
@@ -18,111 +19,17 @@ import re
 import sys
 sys.dont_write_bytecode = True
 from wp_common import verify
-
-
-# CBMC primitive -> ACSL. Pointers are (object, offset) in both models:
-# same_object is base-address equality, and r_ok, rw_ok and object_upto name
-# the same byte ranges. For a zero-length range the ACSL form is weaker than
-# CBMC's, which is sound in a precondition; no postcondition uses one.
-CBMC_TO_ACSL = {
-    '__CPROVER_same_object': lambda a, b: f'(\\base_addr({a})==\\base_addr({b}))',
-    '__CPROVER_r_ok': lambda p, n: (f'\\valid_read({p})' if n == f'sizeof *{p}'
-                                    else f'\\valid_read({p}+(0 .. ({n})-1))'),
-    '__CPROVER_rw_ok': lambda p, n: (f'\\valid({p})' if n == f'sizeof *{p}'
-                                     else f'\\valid({p}+(0 .. ({n})-1))'),
-    '__CPROVER_old': lambda x: f'\\old({x})',
-    '__CPROVER_object_upto': lambda p, n: f'{p}[0 .. ({n})-1]',
-    'LZVN_PROOF_RANGES_DISJOINT': lambda a, an, b, bn: f'\\separated({a}+(0 .. ({an})-1), {b}+(0 .. ({bn})-1))',
-}
-# CBMC offsets are only compared or subtracted in pairs. Within one object
-# that equals ACSL pointer comparison or subtraction; contract_pairs() checks
-# the contract itself states each pair shares an object.
-OFFSET_PAIR = re.compile(r'LZVN_DECODE_OFF\(((?:[^()]|\([^()]*\))*)\)\s*(-|<=|>=|<|>)\s*'
-                         r'LZVN_DECODE_OFF\(((?:[^()]|\([^()]*\))*)\)')
-
-
-def split_args(text):
-    args, depth, start = [], 0, 0
-    for i, c in enumerate(text):
-        depth += {'(': 1, ')': -1}.get(c, 0)
-        if c == ',' and depth == 0:
-            args.append(text[start:i].strip())
-            start = i + 1
-    return args + [text[start:].strip()]
-
-
-def close(text, start):
-    depth = 1
-    for i in range(start, len(text)):
-        depth += {'(': 1, ')': -1}.get(text[i], 0)
-        if depth == 0:
-            return i
-    raise AssertionError('unbalanced contract')
-
-
-def to_acsl(expr):
-    expr = OFFSET_PAIR.sub(lambda m: f'({m.group(1)} {m.group(2)} {m.group(3)})', expr)
-    assert 'LZVN_DECODE_OFF' not in expr, expr
-    pattern = re.compile(r'(' + '|'.join(map(re.escape, CBMC_TO_ACSL)) + r')\(')
-    while (m := pattern.search(expr)):
-        end = close(expr, m.end())
-        args = [to_acsl(a) for a in split_args(expr[m.end():end])]
-        expr = expr[:m.start()] + CBMC_TO_ACSL[m.group(1)](*args) + expr[end + 1:]
-    assert '__CPROVER' not in expr, expr
-    return expr
+import cbmc_acsl
+from cbmc_acsl import split_args, to_acsl
 
 
 def cbmc_contract(header):
     """The clauses of LZVN_DECODE_CONTRACT, in order."""
     text = header.split('#define LZVN_DECODE_CONTRACT', 1)[1].split('\n#endif', 1)[0]
-    text = ' '.join(text.replace('\\\n', ' ').split())
-    clauses, rest, i = [], '', 0
-    for m in re.finditer(r'__CPROVER_(requires|assigns|ensures)\(', text):
-        if m.start() < i:
-            continue
-        rest += text[i:m.start()]
-        end = close(text, m.end())
-        clauses.append((m.group(1), text[m.end():end]))
-        i = end + 1
-    assert not (rest + text[i:]).strip(), 'unparsed contract text'
+    clauses = cbmc_acsl.parse_clauses(text)
     assert [k for k, _ in clauses].count('assigns') == 1
-    contract_pairs(clauses)
+    cbmc_acsl.check_pairs(clauses, minimum=10)
     return clauses
-
-
-def contract_pairs(clauses):
-    """Every offset pair names one object, by the contract's own clauses.
-
-    Pre-state terms are joined by requires same_object clauses, post-state
-    terms by ensures same_object clauses, and an ensures X == old(X) joins
-    the two states of X.
-    """
-    parent = {}
-
-    def find(x):
-        while parent.setdefault(x, x) != x:
-            x = parent[x]
-        return x
-
-    def term(t, post):
-        t = t.strip()
-        m = re.fullmatch(r'__CPROVER_old\((.*)\)', t)
-        return ('pre', m.group(1)) if m else (('post' if post else 'pre'), t)
-
-    for kind, expr in clauses:
-        post = kind == 'ensures'
-        for a, b in re.findall(r'(?<!!)__CPROVER_same_object\(([^,]+),([^)]+)\)', expr):
-            parent[find(term(a, post))] = find(term(b, post))
-        m = re.fullmatch(r'(state->\w+) == __CPROVER_old\((state->\w+)\)', expr.strip())
-        if post and m and m.group(1) == m.group(2):
-            parent[find(('post', m.group(1)))] = find(('pre', m.group(1)))
-    pairs = 0
-    for kind, expr in clauses:
-        for a, _, b in OFFSET_PAIR.findall(expr):
-            ta, tb = term(a, kind == 'ensures'), term(b, kind == 'ensures')
-            assert find(ta) == find(tb), f'offset pair across objects: {a}, {b}'
-            pairs += 1
-    assert pairs >= 10
 
 
 def alignment(header):
@@ -198,14 +105,52 @@ def generate(source, header, internal):
     body = body[:-len('#ifdef LZVN_THREADED_PROOF\n  }\n#endif\n#endif\n}\n')] + '  }\n}\n'
     assert set(labels) <= set(re.findall(r'^([a-z_]+):', body, re.M))
     guard = source[source.index('  size_t src_len = state->src_end - state->src;'):source.index('#if !HAVE_LABELS_AS_VALUES\n  const unsigned char *const src')]
-    # The full-domain bit extraction contract is enforced by lzvn_extract.
-    assert 'LZFSE_INLINE uintmax_t extract(' in internal
-    extract_declaration='uintmax_t extract(uintmax_t container,unsigned lsb,unsigned width);\n'
-    return PREFIX + EXTRACT_CONTRACT + extract_declaration + state + '\n' + macros + CONTRACT + '''
+    # Ghost entry positions, taken once both buffers are known non-empty.
+    assert guard.count(EMPTY) == 1
+    # Callees go through the wrappers whose CBMC contracts their targets
+    # enforce (lzvn_load2, lzvn_extract): same shipping function, one call.
+    assert 'LZFSE_INLINE uintmax_t extract(' in internal and 'LZFSE_INLINE uint16_t load2(' in internal
+    for name in ('extract', 'load2'):
+        calls = len(re.findall(r'(?<![\w.])' + name + r'\(', guard + body))
+        assert calls >= 1, name
+        guard = re.sub(r'(?<![\w.])' + name + r'\(', 'proof_' + name + '(', guard)
+        body = re.sub(r'(?<![\w.])' + name + r'\(', 'proof_' + name + '(', body)
+    return (PREFIX + callee_contracts(source) + state + '\n' + macros + CONTRACT + '''
 void lzvn_decode(lzvn_decoder_state *state) {
-  const unsigned char *const src_initial=state->src;
-  unsigned char *const dst_initial=state->dst;
-''' + guard + body + alignment(header)
+''' + guard.replace(EMPTY, EMPTY + GHOST) + body + alignment(header))
+
+
+def harness_contract(file, name):
+    text = (Path(__file__).resolve().parents[1] / file).read_text()
+    return cbmc_acsl.function_clauses(text, name), text
+
+
+def callee_contracts(source):
+    """ACSL declarations translated from each callee's enforced CBMC contract."""
+    out = []
+    for name in ('lzvn_copy_match', 'lzvn_copy_literal', 'lzvn_copy_literal_short'):
+        m = re.search(r'int ' + name + r'\([^)]*\)', source)
+        clauses = cbmc_acsl.function_clauses(source, name)
+        cbmc_acsl.check_pairs(clauses)
+        out.append(cbmc_acsl.declaration(' '.join(m.group(0).split()), clauses))
+    clauses, text = harness_contract('lzvn_words.c', 'proof_load_word')
+    assert '#define WORD_BYTES 2' in text and '#define proof_load_word proof_load2' in text
+    out.append(cbmc_acsl.declaration('uint16_t proof_load2(const unsigned char *source)', clauses,
+                                     {'WORD_BYTES': (None, '2')}))
+    # The exact bit value (first ensures) is omitted: only its range is
+    # needed, and bitwise terms in pointer inequalities slow WP.
+    clauses, _ = harness_contract('lzvn_extract.c', 'proof_extract')
+    exact = [i for i, (k, e) in enumerate(clauses) if k == 'ensures' and '>>' in e]
+    assert len(exact) == 1
+    out.append(cbmc_acsl.declaration('uintmax_t proof_extract(uintmax_t container,unsigned lsb,unsigned width)',
+                                     clauses, drop=exact))
+    # generate() checks this wrapper's body is the shipping expression.
+    clauses, _ = harness_contract('lzvn_small_distance.c', 'proof_small_distance')
+    exact = [i for i, (k, e) in enumerate(clauses) if k == 'ensures' and '&' in e]
+    assert len(exact) == 1
+    out.append(cbmc_acsl.declaration('size_t proof_small_distance(uint8_t opc,uint8_t second)',
+                                     clauses, drop=exact))
+    return '\n'.join(out)
 
 
 PREFIX = r'''
@@ -214,64 +159,15 @@ PREFIX = r'''
 #include <limits.h>
 #include <assert.h>
 typedef int64_t lzvn_offset;
-/*@ requires \valid_read(p+(0 .. 1)); assigns \nothing; */
-uint16_t load2(const unsigned char *p);
-/* Contract proved for the shipping expression by the lzvn_small_distance
- * CBMC target; generate() checks the two expressions are identical. */
-/*@ assigns \nothing; ensures 0<=\result<=2047; */
-size_t proof_small_distance(uint8_t opc,uint8_t second);
-/*@ requires D!=0;
-    requires \valid_read(dst-D+(0 .. D-1));
-    requires \valid(dst+(0 .. n-1));
-    requires \valid(w);
-    requires \separated(w,dst-D+(0 .. D+n-1));
-    requires \base_addr(w)!=\base_addr(dst);
-    assigns dst[0 .. n-1],*w,\result \from (dst-D)[0 .. D+n-1],n,D,M;
-    ensures \result==(M>n ? 1:0);
-    ensures *w==(M>n ? n:M);
-    ensures 0<=*w<=M && *w<=n;
-*/
-int lzvn_copy_match(unsigned char *dst,size_t n,size_t D,size_t M,size_t *w);
-/*@ requires L<=sn;
-    requires \valid_read(src+(0 .. sn-1));
-    requires \valid(dst+(0 .. dn-1));
-    requires \valid(w);
-    requires \separated(w,dst+(0 .. dn-1),src+(0 .. sn-1));
-    requires \base_addr(w)!=\base_addr(dst) && \base_addr(w)!=\base_addr(src);
-    assigns dst[0 .. dn-1],*w,\result \from src[0 .. sn-1],dn,sn,L;
-    ensures \result==(L>dn ? 1:0);
-    ensures *w==(L>dn ? dn:L);
-    ensures 0<=*w<=L && *w<=dn;
-*/
-int lzvn_copy_literal(unsigned char *dst,size_t dn,const unsigned char *src,size_t sn,size_t L,size_t *w);
-/*@ requires L<=3 && L<=sn;
-    requires \valid_read(src+(0 .. sn-1));
-    requires \valid(dst+(0 .. dn-1));
-    requires \valid(w);
-    requires \separated(w,dst+(0 .. dn-1),src+(0 .. sn-1));
-    requires \base_addr(w)!=\base_addr(dst) && \base_addr(w)!=\base_addr(src);
-    assigns dst[0 .. dn-1],*w,\result \from src[0 .. sn-1],dn,sn,L;
-    ensures \result==(L>dn ? 1:0);
-    ensures *w==(L>dn ? dn:L);
-    ensures 0<=*w<=L && *w<=dn;
-*/
-int lzvn_copy_literal_short(unsigned char *dst,size_t dn,const unsigned char *src,size_t sn,size_t L,size_t *w);
-'''
-
-EXTRACT_CONTRACT = r'''
-/* The exact CBMC contract also proves the bit value. Only its range is needed
- * here: keeping bitwise terms out of pointer inequalities improves WP's
- * arithmetic abstraction without changing the primitive being verified. */
-/*@ requires lsb<64 && 0<width<64 && lsb+width<=64;
-    assigns \nothing;
-    ensures 0<=\result<((uintmax_t)1 << width);
-*/
 '''
 
 CONTRACT = r'''
 /* WP's mixed struct/byte memory model needs the C byte representation stated
  * explicitly after loop havoc. The domain includes every uint8_t value. */
 /*@ requires \valid(state);
+    requires \object_pointer(state->src) && \object_pointer(state->src_end);
+    requires \object_pointer(state->dst_begin) && \object_pointer(state->dst) &&
+      \object_pointer(state->dst_end);
     requires \base_addr(state)!=\base_addr(state->src);
     requires \base_addr(state)!=\base_addr(state->dst_begin);
     requires \base_addr(state->src)==\base_addr(state->src_end);
@@ -311,6 +207,7 @@ LOOP = r'''
       loop invariant \forall integer k; 0<=k<state->src_end-src_initial ==>
         0<=src_initial[k]<=UCHAR_MAX;
       loop invariant src_len>1 ==> 0<=src_ptr[1]<=UCHAR_MAX;
+      loop invariant \object_pointer(src_ptr) && \object_pointer(dst_ptr);
       loop invariant \base_addr(dst_ptr)==\base_addr(dst_initial);
       loop invariant 0<=dst_ptr-dst_initial<=state->dst_end-dst_initial;
       loop invariant dst_len==state->dst_end-dst_ptr;
@@ -335,6 +232,18 @@ LOOP = r'''
 '''
 
 
+EMPTY = '    return; // empty buffer\n'
+GHOST = ('  /*@ ghost const unsigned char *const src_initial=state->src; */\n'
+         '  /*@ ghost unsigned char *const dst_initial=state->dst; */\n')
+
+TRANSFORMED = {
+    'lzvn_decode': 'computed-goto dispatch rewritten as a switch over the 256-entry opc_tbl, '
+                   'backedges as continue, extract/load2/sml_d distance as calls to their '
+                   'CBMC-enforced wrappers; generate() asserts the table, the 4 dispatch sites, '
+                   '3 backedges, no remaining label address or computed goto, and the wrapper bodies',
+}
+
+
 def main():
     parser=argparse.ArgumentParser()
     parser.add_argument('--mutants',action='store_true')
@@ -346,7 +255,8 @@ def main():
     internal=(root/'crates/crushlzfse/csrc/lzfse_internal.h').read_text()
     output=root/(args.output or 'harness/build/proofs-frama-lzvn-decode-native')
     output.mkdir(parents=True,exist_ok=True)
-    verify('decode_native',generate(source,header,internal),output,['lzvn_decode','lzvn_decode_cbmc_contract'],1600,split=True)
+    verify('decode_native',generate(source,header,internal),output,['lzvn_decode','lzvn_decode_cbmc_contract'],1600,split=True,
+           harness_functions=['lzvn_decode_cbmc_contract'],transformed=TRANSFORMED)
     if args.mutants:
         for name,old,new in [
             ('missing_header_bound','if (src_len <= opc_len + L)','if (0)'),

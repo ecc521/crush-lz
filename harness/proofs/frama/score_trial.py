@@ -48,6 +48,7 @@ def generate(source,helper_source=None):
      ensures state->dest_end==\old(state->dest_end);
      ensures state->written==\old(state->written);
      ensures \result<=sizeof(struct zbm_cmp_chunk_hdr)+CRUSHLZBITMAP_MAX_CHUNK_SIZE+ZBM_META_SCRATCH_SIZE;
+     ensures proof_table_ok(&state->bmap_num_tbl[0]);
     */
     """
     a=source.index('static size_t zbm_score_trial(');b=source.index('/*\n * How many of the eight bytes differ',a)

@@ -1,6 +1,6 @@
 /*
  * Proof: crushlzfse_encode_buffer_chained in crates/crushlzfse/csrc/crushlzfse.c
- * meets its formal contract with reachability witnesses.
+ * meets its contract for any params, scratch, stats and buffers.
  */
 #include "proof.h"
 #include <string.h>
@@ -25,134 +25,105 @@
 
 size_t nondet_size(void);
 int nondet_int(void);
+int32_t nondet_i32(void);
 _Bool nondet_bool(void);
 uint32_t nondet_uint32(void);
 
+/* Any params: a preset or every field nondeterministic. */
+static void proof_params(crushlzfse_encode_params *params)
+{
+    if (nondet_bool()) {
+        crushlzfse_params_for_level(nondet_int(), params);
+        return;
+    }
+    params->strategy = nondet_int();
+    if (params->strategy == CRUSHLZFSE_STRATEGY_FAST) {
+        params->p.fast.hash_bits = nondet_int();
+        params->p.fast.min_match = nondet_int();
+        params->p.fast.skip_shift = nondet_int();
+        params->p.fast.max_step = nondet_int();
+        params->p.fast.long_table = nondet_int();
+        params->p.fast.lazy = nondet_int();
+    } else if (params->strategy == CRUSHLZFSE_STRATEGY_LAZY) {
+        params->p.lazy.hash_bits = nondet_int();
+        params->p.lazy.hash_width = nondet_int();
+        params->p.lazy.lookahead = nondet_int();
+    } else {
+        params->p.optimal.search_depth = nondet_int();
+        params->p.optimal.iterations = nondet_int();
+        params->p.optimal.enable_reparse = nondet_int();
+        params->p.optimal.split_max_blocks = nondet_i32();
+        params->p.optimal.hash_bits = nondet_i32();
+        params->p.optimal.store_limit = nondet_i32();
+        params->p.optimal.tuple_tax = nondet_i32();
+        params->p.optimal.max_live_buckets = nondet_i32();
+        params->p.optimal.table_search = nondet_i32();
+    }
+}
+
 void harness(void)
 {
-    /* Bounded source buffer, including empty input. */
+    /* Source up to one byte past the block limit; an empty one may be NULL. */
     size_t sn = nondet_size();
-    __CPROVER_assume(sn <= (size_t)LZFSE_ZOPT_BLOCK_SIZE);
-    uint8_t *sbuf = malloc(sn);
-    __CPROVER_assume(sbuf != NULL);
+    __CPROVER_assume(sn <= (size_t)LZFSE_ZOPT_BLOCK_SIZE + 1);
+    uint8_t *sbuf = sn == 0 && nondet_bool() ? NULL : malloc(sn);
+    __CPROVER_assume(sbuf != NULL || sn == 0);
 
-    /* Bounded destination buffer, including zero capacity. */
     size_t dn = nondet_size();
-    __CPROVER_assume(dn <= (size_t)LZFSE_ZOPT_BLOCK_SIZE + 16);
-    uint8_t *dbuf = malloc(dn);
-    __CPROVER_assume(dbuf != NULL);
-    __CPROVER_assume(!__CPROVER_same_object(sbuf, dbuf));
+    __CPROVER_assume(dn <= PROOF_MAX_OBJECT);
+    uint8_t *dbuf = dn == 0 && nondet_bool() ? NULL : malloc(dn);
+    __CPROVER_assume(dbuf != NULL || dn == 0);
+    __CPROVER_assume(sbuf == NULL || dbuf == NULL || !__CPROVER_same_object(sbuf, dbuf));
 
-    _Bool test_error = nondet_bool();
-    if (test_error) {
-        int err_type = nondet_int();
-        crushlzfse_encode_params params;
-        params.strategy = CRUSHLZFSE_STRATEGY_FAST;
-        params.p.fast.hash_bits = 10;
-        params.p.fast.min_match = 4;
-        params.p.fast.skip_shift = 1;
-        params.p.fast.max_step = 1;
-        params.p.fast.long_table = 0;
-        params.p.fast.lazy = 0;
+    crushlzfse_encode_params params;
+    proof_params(&params);
 
-        crushlzfse_stats err_stats;
-        memset(&err_stats, 0, sizeof(err_stats));
-
-        if (err_type == 0) {
-            crushlzfse_encode_params inv;
-            inv.strategy = CRUSHLZFSE_STRATEGY_FAST;
-            inv.p.fast.hash_bits = 4; /* invalid < 10 */
-            inv.p.fast.min_match = 4;
-            inv.p.fast.skip_shift = 1;
-            inv.p.fast.max_step = 1;
-            inv.p.fast.long_table = 0;
-            inv.p.fast.lazy = 0;
-            size_t out = crushlzfse_encode_buffer_chained(dbuf, dn, sbuf, sn, NULL, 0, &inv, &err_stats);
-            __CPROVER_assert(out == 0, "invalid params rejected");
-            __CPROVER_assert(err_stats.opaque[0] == 0, "stats cleared on error");
-            PROOF_REACHABLE(test_error && err_type == 0, "error invalid params");
-        } else if (err_type == 1) {
-            size_t out = crushlzfse_encode_buffer_chained(dbuf, dn, sbuf, (size_t)LZFSE_ZOPT_BLOCK_SIZE + 1, NULL, 0, &params, &err_stats);
-            __CPROVER_assert(out == 0, "oversized input rejected");
-            __CPROVER_assert(err_stats.opaque[0] == 0, "stats cleared on error");
-            PROOF_REACHABLE(test_error && err_type == 1, "error oversized input");
+    /* Caller scratch of any size, split at the size the params need, or none. */
+    void *scratch = NULL;
+    size_t scratch_size = 0;
+    _Bool user_scratch = nondet_bool();
+    if (user_scratch) {
+        size_t req = crushlzfse_scratch_size(&params);
+        size_t n = nondet_size();
+        if (nondet_bool()) {
+            __CPROVER_assume(n <= PROOF_MAX_OBJECT);
+            scratch_size = req + n;
         } else {
-            size_t req = crushlzfse_scratch_size(&params);
-            uint8_t dummy[16];
-            size_t out = crushlzfse_encode_buffer_chained(dbuf, dn, sbuf, sn, dummy, req - 1, &params, &err_stats);
-            __CPROVER_assert(out == 0, "insufficient scratch rejected");
-            __CPROVER_assert(err_stats.opaque[0] == 0, "stats cleared on error");
-            PROOF_REACHABLE(test_error && err_type != 0 && err_type != 1, "error insufficient scratch");
+            __CPROVER_assume(n < req);
+            scratch_size = n;
         }
-    } else {
-        _Bool has_stats = nondet_bool();
-        crushlzfse_stats stats;
-        crushlzfse_stats *pstats = NULL;
-
-        if (has_stats) {
-            pstats = &stats;
-            _Bool valid_seed = nondet_bool();
-            if (valid_seed) {
-                stats.opaque[0] = CRUSHLZFSE_STATS_MAGIC;
-            } else {
-                _Bool zero_seed = nondet_bool();
-                if (zero_seed) {
-                    stats.opaque[0] = 0;
-                } else {
-                    stats.opaque[0] = nondet_uint32();
-                }
-            }
-        }
-
-        crushlzfse_encode_params params;
-        params.strategy = CRUSHLZFSE_STRATEGY_FAST;
-        params.p.fast.hash_bits = 10;
-        params.p.fast.min_match = 4;
-        params.p.fast.skip_shift = 1;
-        params.p.fast.max_step = 1;
-        params.p.fast.long_table = 0;
-        params.p.fast.lazy = 0;
-
-        size_t req_scratch = crushlzfse_scratch_size(&params);
-        __CPROVER_assert(req_scratch > 0, "scratch size positive");
-
-        _Bool user_scratch = nondet_bool();
-        void *scratch = NULL;
-        size_t scratch_size = 0;
-        if (user_scratch) {
-            scratch_size = req_scratch;
-            scratch = malloc(scratch_size);
-            __CPROVER_assume(scratch != NULL);
-            __CPROVER_assume(!__CPROVER_same_object(scratch, dbuf));
-            __CPROVER_assume(!__CPROVER_same_object(scratch, sbuf));
-            if (pstats) {
-                __CPROVER_assume(!__CPROVER_same_object(scratch, pstats));
-            }
-        }
-
-        if (pstats) {
-            __CPROVER_assume(!__CPROVER_same_object(pstats, sbuf));
-            __CPROVER_assume(!__CPROVER_same_object(pstats, dbuf));
-        }
-
-        size_t out = crushlzfse_encode_buffer_chained(dbuf, dn, sbuf, sn, scratch, scratch_size, &params, pstats);
-        __CPROVER_assert(out <= dn, "out <= dst_size");
-
-        if (out == 0 && pstats != NULL) {
-            __CPROVER_assert(pstats->opaque[0] == 0, "failed encode zeroes stats");
-        }
-        if (out > 0 && pstats != NULL) {
-            __CPROVER_assert(pstats->opaque[0] == 0 || pstats->opaque[0] == CRUSHLZFSE_STATS_MAGIC,
-                             "successful encode gives magic or zeroed stats");
-        }
-
-        PROOF_REACHABLE(!test_error && !has_stats, "unchained stats NULL");
-        PROOF_REACHABLE(!test_error && has_stats && pstats->opaque[0] == CRUSHLZFSE_STATS_MAGIC, "chained valid magic stats");
-        PROOF_REACHABLE(!test_error && has_stats && pstats->opaque[0] == 0, "chained zeroed stats");
-        PROOF_REACHABLE(!test_error && user_scratch, "user scratch");
-        PROOF_REACHABLE(!test_error && !user_scratch, "internal scratch");
-
-        if (scratch)
-            free(scratch);
+        scratch = malloc(scratch_size);
+        __CPROVER_assume(scratch != NULL);
     }
+
+    /* No stats, or stats holding a valid seed header or arbitrary words. */
+    crushlzfse_stats stats;
+    crushlzfse_stats *pstats = NULL;
+    if (nondet_bool()) {
+        pstats = &stats;
+        if (nondet_bool())
+            stats.opaque[0] = CRUSHLZFSE_STATS_MAGIC;
+    }
+
+    size_t out = crushlzfse_encode_buffer_chained(dbuf, dn, sbuf, sn, scratch, scratch_size, &params, pstats);
+    __CPROVER_assert(out <= dn, "out <= dst_size");
+    if (sn > (size_t)LZFSE_ZOPT_BLOCK_SIZE)
+        __CPROVER_assert(out == 0, "oversized input rejected");
+    if (out == 0 && pstats != NULL)
+        __CPROVER_assert(pstats->opaque[0] == 0, "failed encode zeroes stats");
+    if (pstats != NULL)
+        __CPROVER_assert(pstats->opaque[0] == 0 || pstats->opaque[0] == CRUSHLZFSE_STATS_MAGIC,
+                         "stats hold the magic or zeros");
+
+    PROOF_REACHABLE(pstats == NULL && out > 0, "unchained");
+    PROOF_REACHABLE(pstats != NULL && out > 0 && pstats->opaque[0] == CRUSHLZFSE_STATS_MAGIC, "stats passed on");
+    PROOF_REACHABLE(pstats != NULL && out > 0 && pstats->opaque[0] == 0, "fallback stream clears stats");
+    PROOF_REACHABLE(pstats != NULL && out == 0 && sn > (size_t)LZFSE_ZOPT_BLOCK_SIZE, "oversized input");
+    PROOF_REACHABLE(pstats != NULL && out == 0 && user_scratch && sn <= (size_t)LZFSE_ZOPT_BLOCK_SIZE &&
+                    dn >= sn + 16, "insufficient or invalid input rejected");
+    PROOF_REACHABLE(user_scratch && out > 0, "user scratch");
+    PROOF_REACHABLE(!user_scratch && out > 0, "internal scratch");
+
+    if (scratch)
+        free(scratch);
 }

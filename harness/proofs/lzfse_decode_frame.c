@@ -4,11 +4,21 @@
  * objects up to PROOF_MAX_OBJECT and any resumable entry state, including a
  * block already in progress (pending LMD work, LZVN or stored bytes).
  * The loop runs unbounded under its invariant and decreases clause.
+ * PROOF_X86_DISPATCH: x86-64 without BMI2, where the hot-loop dispatchers
+ * also write their CPUID memo.
  */
 #include "proof.h"
+#ifdef PROOF_X86_DISPATCH
+static int lzfse_x86_bmi2_cached;
+#define LZFSE_PROOF_HOT_EXTRA_ASSIGNS __CPROVER_assigns(lzfse_x86_bmi2_cached)
+#define LZFSE_PROOF_DECODE_EXTRA_TARGETS , lzfse_x86_bmi2_cached
+#endif
 #include "lzfse_internal.h"
 #include "lzfse_frame_interface.h"
 #include "lzfse_decode_base.c"
+#if defined(PROOF_X86_DISPATCH) != LZFSE_X86_BMI2_DISPATCH
+#error "PROOF_X86_DISPATCH must match the configuration's BMI2 dispatch"
+#endif
 
 size_t nondet_size(void);
 
@@ -16,6 +26,7 @@ void harness(void)
 {
     lzfse_decoder_state *s = malloc(sizeof(*s));
     __CPROVER_assume(s != NULL);
+    LZFSE_PROOF_PICK_TABLE_QUERIES();
 
     size_t scap = nondet_size(), dcap = nondet_size();
     __CPROVER_assume(scap >= 1 && scap <= PROOF_MAX_OBJECT);

@@ -107,7 +107,8 @@ def generate_loop(source):
     wrapper=wrapper.replace(' ensures \\base_addr(\\result)==\\base_addr((*litp));', ' ensures \\base_addr(*litp)==\\old(\\base_addr(*litp));')
     wrapper=wrapper.replace(' ensures 0<=\\result-(*litp)<=state->decmp_len-\\old(state->read);', ' ensures 0<=*litp-\\old(*litp)<=state->decmp_len-\\old(state->read);')
     old=' requires \\separated(state,state->buf_base+(0 .. state->buf_len-1));'
-    wrapper=wrapper.replace(old,old+'\n requires \\separated(litp,state,state->buf_base+(0 .. state->buf_len-1),(*litp)+(0 .. state->decmp_len-state->read+7));')
+    wrapper=wrapper.replace(old,old+'\n requires \\separated(litp,state,state->buf_base+(0 .. state->buf_len-1));'
+                                    '\n requires \\separated(litp,state->buf_base+(0 .. state->buf_len-1),(*litp)+(0 .. state->decmp_len-state->read+7));')
     g=g[:start]+wrapper
     assert g.startswith(source[:source.index('static int zbm_bmprot(')])
     return g

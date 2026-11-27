@@ -5,6 +5,7 @@
 #include "lzvn_encode_base.c"
 
 size_t nondet_size(void);
+_Bool nondet_bool(void);
 
 void harness(void)
 {
@@ -15,8 +16,10 @@ void harness(void)
 
     size_t dn = nondet_size(), dof = nondet_size();
     __CPROVER_assume(dn > 0 && dn <= PROOF_MAX_OBJECT && dof <= dn);
-    uint8_t *dbuf = malloc(dn);
-    __CPROVER_assume(dbuf != NULL);
+    /* The contract allows disjoint ranges of one allocation. */
+    _Bool same = nondet_bool();
+    uint8_t *dbuf = same ? sbuf : malloc(dn);
+    __CPROVER_assume(dbuf != NULL && (!same || dn == sn));
 
     size_t nbytes = nondet_size();
     __CPROVER_assume(nbytes <= PROOF_MAX_OBJECT - 8);

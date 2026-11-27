@@ -33,7 +33,8 @@ def generate(source):
      requires state->preread+state->decmp_len<=state->buf_len<=0x1000000000000;
      requires \valid_read(state->buf_base+(0 .. state->buf_len-1));
      requires \valid(*litp+(0 .. 7));
-     requires \separated(litp,state,state->buf_base+(0 .. state->buf_len-1),*litp+(0 .. 7));
+     requires \separated(litp,state,state->buf_base+(0 .. state->buf_len-1));
+     requires \separated(litp,state->buf_base+(0 .. state->buf_len-1),*litp+(0 .. 7));
      requires \separated(state,state->buf_base+(0 .. state->buf_len-1));
      requires \separated(&state->src,&state->read,&state->bmp_cnt,&state->period,&state->preread,&state->decmp_len,&state->buf_base,&state->buf_len,
      state->bitmaps+(0 .. ZBM_MAX_BITMAP_COUNT-1),state->key_usecnts+(0 .. (3<<8)-1),

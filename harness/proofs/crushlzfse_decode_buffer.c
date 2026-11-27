@@ -5,6 +5,15 @@
  * lzfse_decode contract.
  */
 #include "proof.h"
+#ifdef PROOF_X86_DISPATCH
+// x86-64 without BMI2: lzfse_decode also writes its dispatcher's CPUID memo.
+static int lzfse_x86_bmi2_cached;
+#define LZFSE_PROOF_DECODE_EXTRA_TARGETS , lzfse_x86_bmi2_cached
+#define LZFSE_PROOF_DECODE_EXTRA_ASSIGNS() __CPROVER_assigns(lzfse_x86_bmi2_cached)
+#if !defined(__x86_64__) || defined(__BMI2__)
+#error "PROOF_X86_DISPATCH needs x86-64 without BMI2"
+#endif
+#endif
 #include "crushlzfse.c"
 
 size_t nondet_size(void);
@@ -12,6 +21,7 @@ _Bool nondet_bool(void);
 
 void harness(void)
 {
+    LZFSE_PROOF_PICK_TABLE_QUERIES();
     size_t sn = nondet_size(), dn = nondet_size();
     __CPROVER_assume(sn <= PROOF_MAX_OBJECT && dn <= PROOF_MAX_OBJECT);
     uint8_t *src = NULL, *dst = NULL;

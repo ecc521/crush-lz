@@ -4,6 +4,15 @@
 #include "proof.h"
 #include "lzvn_encode_base.c"
 
+/* The per-ISA targets must take the shipping branch they are named for. */
+#if defined(EXPECT_MATCH_EXTEND_DUAL64) && !defined(LZFSE_MATCH_EXTEND_DUAL64)
+#error "match_extend did not take the DUAL64 branch"
+#endif
+#if defined(EXPECT_MATCH_EXTEND_SSE2) && \
+    (!defined(LZFSE_MATCH_EXTEND_SSE2) || !defined(CRUSH_SIMD_SHADOW_X86))
+#error "match_extend did not take the SSE2 branch through the shadow headers"
+#endif
+
 size_t nondet_size(void);
 uint32_t nondet_uint32(void);
 
@@ -11,7 +20,7 @@ void harness(void)
 {
     uint32_t max_length = nondet_uint32();
     uint32_t length = nondet_uint32();
-    __CPROVER_assume(length <= max_length && max_length <= 0xFFFFFFF0u);
+    __CPROVER_assume(length <= max_length && max_length <= UINT32_MAX - 16);
 
     size_t an = nondet_size(), bn = nondet_size();
     __CPROVER_assume(an >= (size_t)max_length + 7 && an <= PROOF_MAX_OBJECT);

@@ -77,6 +77,7 @@ def generate(source):
      assigns state->dest,state->written,state->src,state->read,state->dest[0 .. state->dest_end-state->dest-1] \from state->dest,state->dest_end,state->written,state->src,state->src_end,state->read,state->bmp_cnt,state->bitmaps[0 .. ZBM_MAX_BITMAP_COUNT-1],chunk_src[0 .. state->src_end-chunk_src-1],known_total,prefix[0 .. state->bmp_cnt];
      ensures \result==0 || \result==ZBM_CANT_COMPRESS;
      ensures \result==0 ==> 0 <= state->dest-\old(state->dest)<=\old(state->dest_end-state->dest);
+     ensures \result==0 ==> state->written==\old(state->written)+(state->dest-\old(state->dest));
      ensures \result==0 ==> state->src==state->src_end;
      ensures \result==0 ==> state->read==state->src_end-chunk_src;
      ensures \result!=0 ==> state->dest==\old(state->dest) && state->written==\old(state->written) && state->src==\old(state->src) && state->read==\old(state->read);

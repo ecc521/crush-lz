@@ -1,0 +1,129 @@
+# Branch goals the coverage gate (run.sh coverage()) accepts as unreachable
+# under a proof's assumptions. One per line:
+#
+#   PROOF FILE:FUNCTION:LINE:DIRECTION REASON...
+#
+# FILE is relative to the repository root, DIRECTION is true, false or entry
+# as printed in $PROOF_WORK/PROOF.coverage.txt. The reason is required.
+# Entries are keyed by line. An entry that matches no uncovered goal fails
+# as STALE; the report shows the line's current text and the uncovered goals
+# in the same function and direction, so a drifted entry can be moved.
+lzfse_decode_frame crates/crushlzfse/csrc/lzfse_decode_base.c:get_field:31:true The only get_field call left in this target passes nbits 32; the other callers are in lzfse_decode_v1, replaced by its contract (lzfse_decode_v1_exact covers them).
+lzfse_decode_frame crates/crushlzfse/csrc/lzfse_decode_base.c:lzfse_decode:711:false Default (invalid magic) case: LZFSE_PROOF_DECODER_RESUMABLE and the loop invariant keep block_magic to the handled values.
+lzfse_decode_frame crates/crushlzfse/csrc/lzfse_decode_base.c:lzfse_decode:735:false LZVN sanity-check failure: the lzvn_decode contract keeps src and dst inside the clamped payload and raw limits.
+lzfse_lmd_resume crates/crushlzfse/csrc/lzfse_fse.h:fse_in_flush_next:666:entry Fixed pending L/M with n_matches 0, so no new tuple is decoded; lzfse_lmd_resume_tuples covers the tuple path.
+lzfse_lmd_resume crates/crushlzfse/csrc/lzfse_fse.h:fse_in_flush_next:667:false Fixed pending L/M with n_matches 0, so no new tuple is decoded; lzfse_lmd_resume_tuples covers the tuple path.
+lzfse_lmd_resume crates/crushlzfse/csrc/lzfse_fse.h:fse_in_flush_next:667:true Fixed pending L/M with n_matches 0, so no new tuple is decoded; lzfse_lmd_resume_tuples covers the tuple path.
+lzfse_lmd_resume crates/crushlzfse/csrc/lzfse_fse.h:fse_in_flush_next:682:false Fixed pending L/M with n_matches 0, so no new tuple is decoded; lzfse_lmd_resume_tuples covers the tuple path.
+lzfse_lmd_resume crates/crushlzfse/csrc/lzfse_fse.h:fse_in_flush_next:682:true Fixed pending L/M with n_matches 0, so no new tuple is decoded; lzfse_lmd_resume_tuples covers the tuple path.
+lzfse_lmd_resume crates/crushlzfse/csrc/lzfse_fse.h:fse_in_pull64:553:entry Fixed pending L/M with n_matches 0, so no new tuple is decoded; lzfse_lmd_resume_tuples covers the tuple path.
+lzfse_lmd_resume crates/crushlzfse/csrc/lzfse_fse.h:fse_mask_lsb64_lt:118:entry Fixed pending L/M with n_matches 0, so no new tuple is decoded; lzfse_lmd_resume_tuples covers the tuple path.
+lzfse_lmd_resume crates/crushlzfse/csrc/lzfse_fse.h:fse_value_decode_u32:892:entry Fixed pending L/M with n_matches 0, so no new tuple is decoded; lzfse_lmd_resume_tuples covers the tuple path.
+lzfse_lmd_resume crates/crushlzfse/csrc/lzfse_decode_hot.h:lzfse_decode_lmd_baseline:198:true Fixed pending L/M with n_matches 0, so no new tuple is decoded; lzfse_lmd_resume_tuples covers the tuple path.
+lzfse_lmd_resume crates/crushlzfse/csrc/lzfse_decode_hot.h:lzfse_decode_lmd_baseline:204:false Fixed pending L/M with n_matches 0, so no new tuple is decoded; lzfse_lmd_resume_tuples covers the tuple path.
+lzfse_lmd_resume crates/crushlzfse/csrc/lzfse_decode_hot.h:lzfse_decode_lmd_baseline:228:false Fixed pending L/M with n_matches 0, so no new tuple is decoded; lzfse_lmd_resume_tuples covers the tuple path.
+lzfse_lmd_resume crates/crushlzfse/csrc/lzfse_decode_hot.h:lzfse_decode_lmd_baseline:228:true Fixed pending L/M with n_matches 0, so no new tuple is decoded; lzfse_lmd_resume_tuples covers the tuple path.
+lzfse_lmd_resume crates/crushlzfse/csrc/lzfse_decode_hot.h:lzfse_decode_lmd_baseline:238:false Fixed pending L/M with n_matches 0, so no new tuple is decoded; lzfse_lmd_resume_tuples covers the tuple path.
+lzfse_lmd_resume crates/crushlzfse/csrc/lzfse_decode_hot.h:lzfse_decode_lmd_baseline:238:true Fixed pending L/M with n_matches 0, so no new tuple is decoded; lzfse_lmd_resume_tuples covers the tuple path.
+lzfse_lmd_resume crates/crushlzfse/csrc/lzfse_decode_hot.h:lzfse_decode_lmd_baseline:241:false Fixed pending L/M with n_matches 0, so no new tuple is decoded; lzfse_lmd_resume_tuples covers the tuple path.
+lzfse_lmd_resume crates/crushlzfse/csrc/lzfse_decode_hot.h:lzfse_decode_lmd_baseline:241:true Fixed pending L/M with n_matches 0, so no new tuple is decoded; lzfse_lmd_resume_tuples covers the tuple path.
+lzfse_lmd_resume crates/crushlzfse/csrc/lzfse_decode_hot.h:lzfse_decode_lmd_baseline:248:false Fixed pending L/M with n_matches 0, so no new tuple is decoded; lzfse_lmd_resume_tuples covers the tuple path.
+lzfse_lmd_resume crates/crushlzfse/csrc/lzfse_decode_hot.h:lzfse_decode_lmd_baseline:248:true Fixed pending L/M with n_matches 0, so no new tuple is decoded; lzfse_lmd_resume_tuples covers the tuple path.
+lzfse_lmd_resume crates/crushlzfse/csrc/lzfse_decode_hot.h:lzfse_decode_lmd_baseline:254:false Fixed pending L/M with n_matches 0, so no new tuple is decoded; lzfse_lmd_resume_tuples covers the tuple path.
+lzfse_lmd_resume crates/crushlzfse/csrc/lzfse_decode_hot.h:lzfse_decode_lmd_baseline:254:true Fixed pending L/M with n_matches 0, so no new tuple is decoded; lzfse_lmd_resume_tuples covers the tuple path.
+lzfse_lmd_resume_x86 crates/crushlzfse/csrc/lzfse_fse.h:fse_in_checked_flush64:397:entry Fixed pending L/M with n_matches 0, so no new tuple is decoded; lzfse_lmd_resume_tuples covers the tuple path.
+lzfse_lmd_resume_x86 crates/crushlzfse/csrc/lzfse_fse.h:fse_in_checked_flush64:403:false Fixed pending L/M with n_matches 0, so no new tuple is decoded; lzfse_lmd_resume_tuples covers the tuple path.
+lzfse_lmd_resume_x86 crates/crushlzfse/csrc/lzfse_fse.h:fse_in_checked_flush64:403:true Fixed pending L/M with n_matches 0, so no new tuple is decoded; lzfse_lmd_resume_tuples covers the tuple path.
+lzfse_lmd_resume_x86 crates/crushlzfse/csrc/lzfse_fse.h:fse_in_checked_flush64:418:false Fixed pending L/M with n_matches 0, so no new tuple is decoded; lzfse_lmd_resume_tuples covers the tuple path.
+lzfse_lmd_resume_x86 crates/crushlzfse/csrc/lzfse_fse.h:fse_in_checked_flush64:418:true Fixed pending L/M with n_matches 0, so no new tuple is decoded; lzfse_lmd_resume_tuples covers the tuple path.
+lzfse_lmd_resume_x86 crates/crushlzfse/csrc/lzfse_fse.h:fse_in_flush_next:691:entry Fixed pending L/M with n_matches 0, so no new tuple is decoded; lzfse_lmd_resume_tuples covers the tuple path.
+lzfse_lmd_resume_x86 crates/crushlzfse/csrc/lzfse_fse.h:fse_in_pull64:553:entry Fixed pending L/M with n_matches 0, so no new tuple is decoded; lzfse_lmd_resume_tuples covers the tuple path.
+lzfse_lmd_resume_x86 crates/crushlzfse/csrc/lzfse_fse.h:fse_mask_lsb64_lt:118:entry Fixed pending L/M with n_matches 0, so no new tuple is decoded; lzfse_lmd_resume_tuples covers the tuple path.
+lzfse_lmd_resume_x86 crates/crushlzfse/csrc/lzfse_fse.h:fse_value_decode_u32:892:entry Fixed pending L/M with n_matches 0, so no new tuple is decoded; lzfse_lmd_resume_tuples covers the tuple path.
+lzfse_lmd_resume_x86 crates/crushlzfse/csrc/lzfse_internal.h:load8:1090:entry FSE_LOOKAHEAD_REFILL is 0 on x86-64, so the lookahead load8 is never taken (ARM only).
+lzfse_lmd_resume_x86 crates/crushlzfse/csrc/lzfse_decode_hot.h:lzfse_decode_lmd_baseline:196:false FSE_LOOKAHEAD_REFILL is 0 on x86-64, so the lookahead load8 is never taken (ARM only).
+lzfse_lmd_resume_x86 crates/crushlzfse/csrc/lzfse_decode_hot.h:lzfse_decode_lmd_baseline:198:true Fixed pending L/M with n_matches 0, so no new tuple is decoded; lzfse_lmd_resume_tuples covers the tuple path.
+lzfse_lmd_resume_x86 crates/crushlzfse/csrc/lzfse_decode_hot.h:lzfse_decode_lmd_baseline:204:false Fixed pending L/M with n_matches 0, so no new tuple is decoded; lzfse_lmd_resume_tuples covers the tuple path.
+lzfse_lmd_resume_x86 crates/crushlzfse/csrc/lzfse_decode_hot.h:lzfse_decode_lmd_baseline:228:false Fixed pending L/M with n_matches 0, so no new tuple is decoded; lzfse_lmd_resume_tuples covers the tuple path.
+lzfse_lmd_resume_x86 crates/crushlzfse/csrc/lzfse_decode_hot.h:lzfse_decode_lmd_baseline:228:true Fixed pending L/M with n_matches 0, so no new tuple is decoded; lzfse_lmd_resume_tuples covers the tuple path.
+lzfse_lmd_resume_x86 crates/crushlzfse/csrc/lzfse_decode_hot.h:lzfse_decode_lmd_baseline:238:false Fixed pending L/M with n_matches 0, so no new tuple is decoded; lzfse_lmd_resume_tuples covers the tuple path.
+lzfse_lmd_resume_x86 crates/crushlzfse/csrc/lzfse_decode_hot.h:lzfse_decode_lmd_baseline:238:true Fixed pending L/M with n_matches 0, so no new tuple is decoded; lzfse_lmd_resume_tuples covers the tuple path.
+lzfse_lmd_resume_x86 crates/crushlzfse/csrc/lzfse_decode_hot.h:lzfse_decode_lmd_baseline:241:false Fixed pending L/M with n_matches 0, so no new tuple is decoded; lzfse_lmd_resume_tuples covers the tuple path.
+lzfse_lmd_resume_x86 crates/crushlzfse/csrc/lzfse_decode_hot.h:lzfse_decode_lmd_baseline:241:true Fixed pending L/M with n_matches 0, so no new tuple is decoded; lzfse_lmd_resume_tuples covers the tuple path.
+lzfse_lmd_resume_x86 crates/crushlzfse/csrc/lzfse_decode_hot.h:lzfse_decode_lmd_baseline:248:false Fixed pending L/M with n_matches 0, so no new tuple is decoded; lzfse_lmd_resume_tuples covers the tuple path.
+lzfse_lmd_resume_x86 crates/crushlzfse/csrc/lzfse_decode_hot.h:lzfse_decode_lmd_baseline:248:true Fixed pending L/M with n_matches 0, so no new tuple is decoded; lzfse_lmd_resume_tuples covers the tuple path.
+lzfse_lmd_resume_x86 crates/crushlzfse/csrc/lzfse_decode_hot.h:lzfse_decode_lmd_baseline:254:false Fixed pending L/M with n_matches 0, so no new tuple is decoded; lzfse_lmd_resume_tuples covers the tuple path.
+lzfse_lmd_resume_x86 crates/crushlzfse/csrc/lzfse_decode_hot.h:lzfse_decode_lmd_baseline:254:true Fixed pending L/M with n_matches 0, so no new tuple is decoded; lzfse_lmd_resume_tuples covers the tuple path.
+lzfse_lmd_resume_x86 crates/crushlzfse/csrc/lzfse_decode_hot.h:lzfse_decode_lmd_bmi2:196:false FSE_LOOKAHEAD_REFILL is 0 on x86-64, so the lookahead load8 is never taken (ARM only).
+lzfse_lmd_resume_x86 crates/crushlzfse/csrc/lzfse_decode_hot.h:lzfse_decode_lmd_bmi2:198:true Fixed pending L/M with n_matches 0, so no new tuple is decoded; lzfse_lmd_resume_tuples covers the tuple path.
+lzfse_lmd_resume_x86 crates/crushlzfse/csrc/lzfse_decode_hot.h:lzfse_decode_lmd_bmi2:204:false Fixed pending L/M with n_matches 0, so no new tuple is decoded; lzfse_lmd_resume_tuples covers the tuple path.
+lzfse_lmd_resume_x86 crates/crushlzfse/csrc/lzfse_decode_hot.h:lzfse_decode_lmd_bmi2:228:false Fixed pending L/M with n_matches 0, so no new tuple is decoded; lzfse_lmd_resume_tuples covers the tuple path.
+lzfse_lmd_resume_x86 crates/crushlzfse/csrc/lzfse_decode_hot.h:lzfse_decode_lmd_bmi2:228:true Fixed pending L/M with n_matches 0, so no new tuple is decoded; lzfse_lmd_resume_tuples covers the tuple path.
+lzfse_lmd_resume_x86 crates/crushlzfse/csrc/lzfse_decode_hot.h:lzfse_decode_lmd_bmi2:238:false Fixed pending L/M with n_matches 0, so no new tuple is decoded; lzfse_lmd_resume_tuples covers the tuple path.
+lzfse_lmd_resume_x86 crates/crushlzfse/csrc/lzfse_decode_hot.h:lzfse_decode_lmd_bmi2:238:true Fixed pending L/M with n_matches 0, so no new tuple is decoded; lzfse_lmd_resume_tuples covers the tuple path.
+lzfse_lmd_resume_x86 crates/crushlzfse/csrc/lzfse_decode_hot.h:lzfse_decode_lmd_bmi2:241:false Fixed pending L/M with n_matches 0, so no new tuple is decoded; lzfse_lmd_resume_tuples covers the tuple path.
+lzfse_lmd_resume_x86 crates/crushlzfse/csrc/lzfse_decode_hot.h:lzfse_decode_lmd_bmi2:241:true Fixed pending L/M with n_matches 0, so no new tuple is decoded; lzfse_lmd_resume_tuples covers the tuple path.
+lzfse_lmd_resume_x86 crates/crushlzfse/csrc/lzfse_decode_hot.h:lzfse_decode_lmd_bmi2:248:false Fixed pending L/M with n_matches 0, so no new tuple is decoded; lzfse_lmd_resume_tuples covers the tuple path.
+lzfse_lmd_resume_x86 crates/crushlzfse/csrc/lzfse_decode_hot.h:lzfse_decode_lmd_bmi2:248:true Fixed pending L/M with n_matches 0, so no new tuple is decoded; lzfse_lmd_resume_tuples covers the tuple path.
+lzfse_lmd_resume_x86 crates/crushlzfse/csrc/lzfse_decode_hot.h:lzfse_decode_lmd_bmi2:254:false Fixed pending L/M with n_matches 0, so no new tuple is decoded; lzfse_lmd_resume_tuples covers the tuple path.
+lzfse_lmd_resume_x86 crates/crushlzfse/csrc/lzfse_decode_hot.h:lzfse_decode_lmd_bmi2:254:true Fixed pending L/M with n_matches 0, so no new tuple is decoded; lzfse_lmd_resume_tuples covers the tuple path.
+lzfse_lmd_resume_tuples crates/crushlzfse/csrc/lzfse_decode_hot.h:lzfse_decode_lmd_baseline:248:false fse_in_flush2 is the constant 0 on 64-bit targets; the 32-bit LMD refill is unproved (COVERAGE.md).
+lzfse_lmd_resume_tuples crates/crushlzfse/csrc/lzfse_decode_hot.h:lzfse_decode_lmd_baseline:254:false fse_in_flush2 is the constant 0 on 64-bit targets; the 32-bit LMD refill is unproved (COVERAGE.md).
+lzfse_lmd_resume_tuples3 crates/crushlzfse/csrc/lzfse_decode_hot.h:lzfse_decode_lmd_baseline:248:false fse_in_flush2 is the constant 0 on 64-bit targets; the 32-bit LMD refill is unproved (COVERAGE.md).
+lzfse_lmd_resume_tuples3 crates/crushlzfse/csrc/lzfse_decode_hot.h:lzfse_decode_lmd_baseline:254:false fse_in_flush2 is the constant 0 on 64-bit targets; the 32-bit LMD refill is unproved (COVERAGE.md).
+lzfse_declared_len crates/crushlzfse/csrc/lzfse_decode_base.c:get_field:31:true The only get_field call left in this target passes nbits 32; the other callers are in lzfse_decode_v1, replaced by its contract (lzfse_decode_v1_exact covers them).
+lzfse_decode_frame_shared crates/crushlzfse/csrc/lzfse_decode_base.c:get_field:31:true The only get_field call left in this target passes nbits 32; the other callers are in lzfse_decode_v1, replaced by its contract (lzfse_decode_v1_exact covers them).
+lzfse_decode_frame_shared crates/crushlzfse/csrc/lzfse_decode_base.c:lzfse_decode:711:false Default (invalid magic) case: LZFSE_PROOF_DECODER_RESUMABLE and the loop invariant keep block_magic to the handled values.
+lzfse_decode_frame_shared crates/crushlzfse/csrc/lzfse_decode_base.c:lzfse_decode:735:false LZVN sanity-check failure: the lzvn_decode contract keeps src and dst inside the clamped payload and raw limits.
+lzfse_decode_frame_x86 crates/crushlzfse/csrc/lzfse_decode_base.c:get_field:31:true The only get_field call left in this target passes nbits 32; the other callers are in lzfse_decode_v1, replaced by its contract (lzfse_decode_v1_exact covers them).
+lzfse_decode_frame_x86 crates/crushlzfse/csrc/lzfse_decode_base.c:lzfse_decode:711:false Default (invalid magic) case: LZFSE_PROOF_DECODER_RESUMABLE and the loop invariant keep block_magic to the handled values.
+lzfse_decode_frame_x86 crates/crushlzfse/csrc/lzfse_decode_base.c:lzfse_decode:735:false LZVN sanity-check failure: the lzvn_decode contract keeps src and dst inside the clamped payload and raw limits.
+lzfse_lmd_resume_tuples_x86 crates/crushlzfse/csrc/lzfse_internal.h:load8:1090:entry FSE_LOOKAHEAD_REFILL is 0 on x86-64, so the lookahead load8 is never taken (ARM only).
+lzfse_lmd_resume_tuples_x86 crates/crushlzfse/csrc/lzfse_decode_hot.h:lzfse_decode_lmd_baseline:196:false FSE_LOOKAHEAD_REFILL is 0 on x86-64, so the lookahead load8 is never taken (ARM only).
+lzfse_lmd_resume_tuples_x86 crates/crushlzfse/csrc/lzfse_decode_hot.h:lzfse_decode_lmd_baseline:248:false fse_in_flush2 is the constant 0 on 64-bit targets; the 32-bit LMD refill is unproved (COVERAGE.md).
+lzfse_lmd_resume_tuples_x86 crates/crushlzfse/csrc/lzfse_decode_hot.h:lzfse_decode_lmd_baseline:254:false fse_in_flush2 is the constant 0 on 64-bit targets; the 32-bit LMD refill is unproved (COVERAGE.md).
+fse_init_decoder_table crates/crushlzfse/csrc/lzfse_fse.c:fse_init_decoder_table:170:false k stays in [0, 10]: the tp + f > nstates check before it bounds f by nstates.
+fse_init_decoder_table crates/crushlzfse/csrc/lzfse_fse.c:fse_init_decoder_table:176:false j0 = (2 * nstates >> k) - f is never negative, since f << k < 2 * nstates for that k.
+fse_literal_frame_rows crates/crushlzfse/csrc/lzfse_fse.c:fse_init_decoder_table:170:false k stays in [0, 10]: the tp + f > nstates check before it bounds f by nstates.
+fse_literal_frame_rows crates/crushlzfse/csrc/lzfse_fse.c:fse_init_decoder_table:176:false j0 = (2 * nstates >> k) - f is never negative, since f << k < 2 * nstates for that k.
+fse_init_value_decoder_table crates/crushlzfse/csrc/lzfse_fse.c:fse_init_value_decoder_table:325:false k stays in [0, 10]: the tp + f > nstates check before it bounds f by nstates.
+fse_init_value_decoder_table crates/crushlzfse/csrc/lzfse_fse.c:fse_init_value_decoder_table:328:false j0 = (2 * nstates >> k) - f is never negative, since f << k < 2 * nstates for that k.
+fse_literal_table_valid crates/crushlzfse/csrc/lzfse_fse.c:fse_init_decoder_table:170:false k stays in [0, 10]: the tp + f > nstates check before it bounds f by nstates.
+fse_literal_table_valid crates/crushlzfse/csrc/lzfse_fse.c:fse_init_decoder_table:176:false j0 = (2 * nstates >> k) - f is never negative, since f << k < 2 * nstates for that k.
+fse_literal_table_preserve crates/crushlzfse/csrc/lzfse_fse.c:fse_init_decoder_table:170:false k stays in [0, 10]: the tp + f > nstates check before it bounds f by nstates.
+fse_literal_table_preserve crates/crushlzfse/csrc/lzfse_fse.c:fse_init_decoder_table:176:false j0 = (2 * nstates >> k) - f is never negative, since f << k < 2 * nstates for that k.
+fse_literal_table_preserve_frame crates/crushlzfse/csrc/lzfse_fse.c:fse_init_decoder_table:170:false k stays in [0, 10]: the tp + f > nstates check before it bounds f by nstates.
+fse_literal_table_preserve_frame crates/crushlzfse/csrc/lzfse_fse.c:fse_init_decoder_table:176:false j0 = (2 * nstates >> k) - f is never negative, since f << k < 2 * nstates for that k.
+fse_l_table_coverage crates/crushlzfse/csrc/lzfse_fse.c:fse_init_value_decoder_table:325:false k stays in [0, 10]: the tp + f > nstates check before it bounds f by nstates.
+fse_l_table_coverage crates/crushlzfse/csrc/lzfse_fse.c:fse_init_value_decoder_table:328:false j0 = (2 * nstates >> k) - f is never negative, since f << k < 2 * nstates for that k.
+fse_m_table_coverage crates/crushlzfse/csrc/lzfse_fse.c:fse_init_value_decoder_table:325:false k stays in [0, 10]: the tp + f > nstates check before it bounds f by nstates.
+fse_m_table_coverage crates/crushlzfse/csrc/lzfse_fse.c:fse_init_value_decoder_table:328:false j0 = (2 * nstates >> k) - f is never negative, since f << k < 2 * nstates for that k.
+fse_d_table_coverage crates/crushlzfse/csrc/lzfse_fse.c:fse_init_value_decoder_table:325:false k stays in [0, 10]: the tp + f > nstates check before it bounds f by nstates.
+fse_d_table_coverage crates/crushlzfse/csrc/lzfse_fse.c:fse_init_value_decoder_table:328:false j0 = (2 * nstates >> k) - f is never negative, since f << k < 2 * nstates for that k.
+fse_l_table_preserve crates/crushlzfse/csrc/lzfse_fse.c:fse_init_value_decoder_table:325:false k stays in [0, 10]: the tp + f > nstates check before it bounds f by nstates.
+fse_l_table_preserve crates/crushlzfse/csrc/lzfse_fse.c:fse_init_value_decoder_table:328:false j0 = (2 * nstates >> k) - f is never negative, since f << k < 2 * nstates for that k.
+fse_m_table_preserve crates/crushlzfse/csrc/lzfse_fse.c:fse_init_value_decoder_table:325:false k stays in [0, 10]: the tp + f > nstates check before it bounds f by nstates.
+fse_m_table_preserve crates/crushlzfse/csrc/lzfse_fse.c:fse_init_value_decoder_table:328:false j0 = (2 * nstates >> k) - f is never negative, since f << k < 2 * nstates for that k.
+fse_d_table_preserve crates/crushlzfse/csrc/lzfse_fse.c:fse_init_value_decoder_table:325:false k stays in [0, 10]: the tp + f > nstates check before it bounds f by nstates.
+fse_d_table_preserve crates/crushlzfse/csrc/lzfse_fse.c:fse_init_value_decoder_table:328:false j0 = (2 * nstates >> k) - f is never negative, since f << k < 2 * nstates for that k.
+lzvn_extract crates/crushlzfse/csrc/lzfse_internal.h:extract:1311:false proof_extract requires width < 64; every extract call in csrc passes a constant width of 2 to 14, so the full-width return has no caller.
+lzvn_small_distance crates/crushlzfse/csrc/lzfse_internal.h:extract:1311:false Same extract body: small-distance opcodes call it with widths 2 and 3 only; the full-width return has no caller.
+lzvn_decode crates/crushlzfse/csrc/lzvn_decode_base.c:lzvn_decode:449:true Every opcode case leaves at least one source byte (each length check is slen - sp <= opc_len + L) and the loop invariant proves sp < slen, so sp == slen cannot hold here.
+zbm_row_probe_sse crates/lzbitmap/csrc/crush_simd.h:vbicq_u8:538:entry The AVX2 arm of zbm_row_probe4 returns before the 128-bit path, which the portable and _neon targets cover.
+zbm_row_probe_sse crates/lzbitmap/csrc/crush_simd.h:vceqq_u8:560:entry The AVX2 arm of zbm_row_probe4 returns before the 128-bit path, which the portable and _neon targets cover.
+zbm_row_probe_sse crates/lzbitmap/csrc/crush_simd.h:vget_low_u8:519:entry The AVX2 arm of zbm_row_probe4 returns before the 128-bit path, which the portable and _neon targets cover.
+zbm_row_probe_sse crates/lzbitmap/csrc/crush_simd.h:vpaddq_u8:576:entry The AVX2 arm of zbm_row_probe4 returns before the 128-bit path, which the portable and _neon targets cover.
+zbm_row_probe_sse crates/lzbitmap/csrc/libzbitmap.c:zbm_row_probe4:4467:false The AVX2 arm of zbm_row_probe4 returns before the 128-bit path, which the portable and _neon targets cover.
+zbm_row_probe_sse crates/lzbitmap/csrc/libzbitmap.c:zbm_row_probe4:4467:true The AVX2 arm of zbm_row_probe4 returns before the 128-bit path, which the portable and _neon targets cover.
+zbm_row_wave_sse crates/lzbitmap/csrc/crush_simd.h:vbicq_u8:538:entry The AVX2 arm of zbm_row_probe4 returns before the 128-bit path, which the portable and _neon targets cover.
+zbm_row_wave_sse crates/lzbitmap/csrc/crush_simd.h:vceqq_u8:560:entry The AVX2 arm of zbm_row_probe4 returns before the 128-bit path, which the portable and _neon targets cover.
+zbm_row_wave_sse crates/lzbitmap/csrc/crush_simd.h:vget_low_u8:519:entry The AVX2 arm of zbm_row_probe4 returns before the 128-bit path, which the portable and _neon targets cover.
+zbm_row_wave_sse crates/lzbitmap/csrc/crush_simd.h:vpaddq_u8:576:entry The AVX2 arm of zbm_row_probe4 returns before the 128-bit path, which the portable and _neon targets cover.
+zbm_row_wave_sse crates/lzbitmap/csrc/libzbitmap.c:zbm_row_probe4:4467:false The AVX2 arm of zbm_row_probe4 returns before the 128-bit path, which the portable and _neon targets cover.
+zbm_row_wave_sse crates/lzbitmap/csrc/libzbitmap.c:zbm_row_probe4:4467:true The AVX2 arm of zbm_row_probe4 returns before the 128-bit path, which the portable and _neon targets cover.
+zbm_row_group_sse crates/lzbitmap/csrc/crush_simd.h:vbicq_u8:538:entry The AVX2 arm of zbm_row_probe4 returns before the 128-bit path, which the portable and _neon targets cover.
+zbm_row_group_sse crates/lzbitmap/csrc/crush_simd.h:vceqq_u8:560:entry The AVX2 arm of zbm_row_probe4 returns before the 128-bit path, which the portable and _neon targets cover.
+zbm_row_group_sse crates/lzbitmap/csrc/crush_simd.h:vget_low_u8:519:entry The AVX2 arm of zbm_row_probe4 returns before the 128-bit path, which the portable and _neon targets cover.
+zbm_row_group_sse crates/lzbitmap/csrc/crush_simd.h:vpaddq_u8:576:entry The AVX2 arm of zbm_row_probe4 returns before the 128-bit path, which the portable and _neon targets cover.
+zbm_row_group_sse crates/lzbitmap/csrc/libzbitmap.c:zbm_row_probe4:4467:false The AVX2 arm of zbm_row_probe4 returns before the 128-bit path, which the portable and _neon targets cover.
+zbm_row_group_sse crates/lzbitmap/csrc/libzbitmap.c:zbm_row_probe4:4467:true The AVX2 arm of zbm_row_probe4 returns before the 128-bit path, which the portable and _neon targets cover.

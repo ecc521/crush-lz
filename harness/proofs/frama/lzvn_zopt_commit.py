@@ -5,9 +5,13 @@ import argparse
 import sys
 sys.dont_write_bytecode = True
 from wp_common import verify
+import cbmc_acsl
+import re
 
 
 def generate(source, mutant=None):
+    base_h = (Path(__file__).resolve().parents[3] / 'crates/crushlzfse/csrc/lzvn_encode_base.h').read_text()
+    assert re.search(r'#define LZVN_ENCODE_MAX_DISTANCE\s*\\\s*0xffff', base_h), 'shipping distance limit changed'
     start = source.index('{\n  if (dst_size < 8)\n    return 0;\n  unsigned char *q = dst;')
     end = source.index('\n}\n\n// Entry point for the optimal levels', start)
     fn_body = source[start:end + 2]
@@ -20,11 +24,18 @@ def generate(source, mutant=None):
       loop invariant q1 == dst + dst_size - 8;
       loop invariant dst <= q <= q1;
       loop invariant start_pos <= cursor <= start_pos + t * 65536;
+      loop invariant d_prev == prev_dist(z, t);
       loop assigns t, q, d_prev, cursor, dst[0 .. dst_size - 1];
       loop variant z->n_tuples - t;
   */
   for (int32_t t = 0; t < z->n_tuples; t++) {'''
     fn_body = fn_body.replace(loop_target, loop_replacement)
+
+    # The end-of-stream marker fits: the loop leaves q < dst + dst_size - 8
+    # (or q == dst with dst_size >= 8).
+    eos_target = '  store8(q, 0x06);'
+    assert fn_body.count(eos_target) == 1
+    fn_body = fn_body.replace(eos_target, '  /*@ assert q + 8 <= dst + dst_size; */\n' + eos_target)
 
     if mutant == 'no_min_dst':
         fn_body = fn_body.replace('if (dst_size < 8)\n    return 0;', '/* dropped dst_size check */', 1)
@@ -51,7 +62,12 @@ def generate(source, mutant=None):
     requires (\forall integer t; 0 <= t < z->n_tuples ==>
                 (z->tup_L[t] <= 32768 && z->tup_M[t] <= 32768));
     requires (\forall integer t; 0 <= t < z->n_tuples ==>
-                (z->tup_M[t] > 0 ==> (z->tup_M[t] >= 3 && 1 <= z->tup_D[t] <= 65535)));
+                (z->tup_M[t] > 0 ==> 1 <= z->tup_D[t] <= 65535));
+    requires (\forall integer t; 0 <= t < z->n_tuples ==>
+                (z->tup_M[t] > 0 ==>
+                   (z->tup_M[t] >= 3 ||
+                    (z->tup_M[t] == 2 && z->tup_D[t] == prev_dist(z, t) &&
+                     (z->tup_L[t] % 271 == 0 || z->tup_L[t] % 271 > 3)))));
     assigns dst[0 .. dst_size - 1];
     ensures 0 <= \result <= dst_size;
 */
@@ -64,7 +80,8 @@ size_t lzvn_zopt_commit(const unsigned char *src, unsigned char *dst,
 #include <stdint.h>
 #include <stddef.h>
 #include <limits.h>
-
+#define LZVN_ENCODE_MAX_DISTANCE 65535
+''' + cbmc_acsl.proof_max_object() + r'''
 typedef struct {
   int32_t max_tuples;
   int32_t n_tuples;
@@ -73,40 +90,20 @@ typedef struct {
   uint32_t *tup_D;
 } lzvn_zopt_scratch;
 
+/*@ logic integer prev_dist{L}(lzvn_zopt_scratch *z, integer t) =
+      t <= 0 ? 0 : (z->tup_M[t - 1] > 0 ? z->tup_D[t - 1] : prev_dist(z, t - 1));
+*/
+
 /*@ requires \valid(q + (0 .. 7));
     assigns q[0 .. 7];
 */
 void store8(uint8_t *q, uint64_t v);
 
-/*@ requires 0 <= L <= PTRDIFF_MAX;
-    requires \base_addr(q) == \base_addr(q1);
-    requires 0 <= q1 - q <= PTRDIFF_MAX;
-    requires \valid(q + (0 .. q1 - q - 1));
-    requires \valid_read(p + (0 .. L - 1));
-    requires \separated(q + (0 .. q1 - q - 1), p + (0 .. L - 1));
-    assigns q[0 .. q1 - q - 1], \result \from q, q1, L, p[0 .. L - 1];
-    ensures \base_addr(\result) == \base_addr(q);
-    ensures 0 <= \result - q <= q1 - q;
-    ensures \result == q1 || (L == 0 ? \result == q : q < \result);
-*/
-unsigned char *emit_literal(const unsigned char *p, unsigned char *q, unsigned char *q1, size_t L);
-
-/*@ requires 0 <= L <= PTRDIFF_MAX - 8;
-    requires M >= 3;
-    requires 1 <= D <= 65535;
-    requires \base_addr(q) == \base_addr(q1);
-    requires 0 <= q1 - q <= PTRDIFF_MAX;
-    requires \valid(q + (0 .. q1 - q - 1));
-    requires \valid_read(p + (0 .. L + 7));
-    requires \separated(q + (0 .. q1 - q - 1), p + (0 .. L + 7));
-    assigns q[0 .. q1 - q - 1], \result \from q, q1, L, M, D, D_prev, p[0 .. L + 7];
-    ensures \base_addr(\result) == \base_addr(q);
-    ensures 0 <= \result - q <= q1 - q;
-    ensures \result == q1 || q < \result;
-*/
-unsigned char *emit(const unsigned char *p, unsigned char *q,
-                    unsigned char *q1, size_t L, size_t M,
-                    size_t D, size_t D_prev);
+''' + cbmc_acsl.declaration(
+        'unsigned char *emit_literal(const unsigned char *p, unsigned char *q, unsigned char *q1, size_t L)',
+        cbmc_acsl.function_clauses(source, 'emit_literal')) + cbmc_acsl.declaration(
+        'unsigned char *emit(const unsigned char *p, unsigned char *q, unsigned char *q1, size_t L, size_t M, size_t D, size_t D_prev)',
+        cbmc_acsl.function_clauses(source, 'emit')) + r'''
 '''
     return header + body
 

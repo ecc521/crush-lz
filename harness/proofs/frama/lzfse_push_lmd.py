@@ -31,12 +31,16 @@ def generate(source):
 
     acsl_contract = r'''
 /*@ requires \valid(s);
-    requires 0 <= s->src_end <= 65536;
+    requires 0 <= s->src_end <= INT32_MAX - 16;
     requires 0 <= s->src_literal <= s->src_end;
     requires 0 <= L <= s->src_end - s->src_literal;
     requires 0 <= M <= s->src_end - s->src_literal - L;
+    requires L >= 1 || M >= 1;
     requires s->n_matches <= LZFSE_MATCHES_PER_BLOCK;
     requires s->n_literals <= LZFSE_LITERALS_PER_BLOCK;
+    requires L <= 315 && M <= 2359 && D <= 262139;
+    requires s->n_literals <= LZFSE_LITERALS_PER_BLOCK - 16;
+    requires BLOCK_VALUES_OK(s);
     requires \valid_read(s->src + (0 .. s->src_end - 1));
     requires \separated(s, s->src + (0 .. s->src_end - 1));
     assigns s->n_matches, s->n_literals, s->src_literal,
@@ -52,6 +56,9 @@ def generate(source):
     ensures \result == -2 ==> s->src_literal == \old(s->src_literal);
     ensures \result == -2 ==> s->n_matches == \old(s->n_matches);
     ensures \result == -2 ==> s->n_literals == \old(s->n_literals);
+    ensures s->n_matches <= LZFSE_MATCHES_PER_BLOCK;
+    ensures s->n_literals <= LZFSE_LITERALS_PER_BLOCK - 16;
+    ensures BLOCK_VALUES_OK(s);
 */
 int lzfse_push_lmd(lzfse_encoder_state *s, uint32_t L, uint32_t M, uint32_t D) '''
     body = acsl_contract + fn_body
@@ -82,6 +89,12 @@ typedef struct {
   uint32_t d_values[LZFSE_MATCHES_PER_BLOCK];
   uint8_t literals[LZFSE_LITERALS_PER_BLOCK];
 } lzfse_encoder_state;
+
+/* LZFSE_ENCODE_BLOCK_OK (lzfse_internal.h) for every entry. */
+/*@ predicate BLOCK_VALUES_OK(lzfse_encoder_state *s) =
+      \forall integer i; 0 <= i < s->n_matches ==>
+        s->l_values[i] <= 315 && s->m_values[i] <= 2359 && s->d_values[i] <= 262139;
+*/
 
 /*@ requires \valid((uint8_t*)dst + (0 .. 15));
     requires \valid_read((const uint8_t*)src + (0 .. 15));
@@ -125,6 +138,13 @@ def main():
             'if (s->n_matches + 1 + 8 > LZFSE_MATCHES_PER_BLOCK) return LZFSE_STATUS_DST_FULL;',
             '/* dropped match check */')
         verify('lzfse_push_lmd_no_match_check', gen2,
+               output, ['lzfse_push_lmd'], 10, False,
+               split=False, timeout=5, parallelism=2)
+
+        # Mutant 4: stores an L one past the encodable range
+        gen4 = generate(source).replace('s->l_values[n] = L;', 's->l_values[n] = L + 1;')
+        assert gen4 != generate(source)
+        verify('lzfse_push_lmd_bad_value', gen4,
                output, ['lzfse_push_lmd'], 10, False,
                split=False, timeout=5, parallelism=2)
 

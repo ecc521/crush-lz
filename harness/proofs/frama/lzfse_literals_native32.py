@@ -28,8 +28,10 @@ MODELS = r'''
     requires -7<=bits<=0;
     requires \base_addr(*buf)==\base_addr(start);
     requires 0<=*buf-start<=PTRDIFF_MAX;
-    requires \valid_read(start+(0 .. *buf-start-1));
+    requires \object_pointer(start) && \valid_read(start+(0 .. *buf-start-1));
     requires \separated(in,buf,start+(0 .. *buf-start-1));
+    requires \base_addr(in)!=\base_addr(buf) && \base_addr(in)!=\base_addr(start) &&
+      \base_addr(buf)!=\base_addr(start);
     assigns *in,*buf \from bits,in,buf,start[0 .. *buf-start-1];
     ensures \result==0 || \result==-1;
     ensures \base_addr(*buf)==\base_addr(\old(*buf));
@@ -44,9 +46,11 @@ int proof_fse_init(fse_in_stream *in,int bits,const uint8_t **buf,const uint8_t 
     requires input_valid(in);
     requires \base_addr(*buf)==\base_addr(start);
     requires 0<=*buf-start<=PTRDIFF_MAX;
-    requires \valid_read(start+(0 .. *buf-start-1));
-    requires \separated(in,buf,start+(0 .. *buf-start-1));
-    assigns *in,*buf \from in,buf,start[0 .. *buf-start-1];
+    requires \object_pointer(start-4) && \valid_read(start-4+(0 .. *buf-start+3));
+    requires \separated(in,buf,start-4+(0 .. *buf-start+3));
+    requires \base_addr(in)!=\base_addr(buf) && \base_addr(in)!=\base_addr(start) &&
+      \base_addr(buf)!=\base_addr(start);
+    assigns *in,*buf \from in,buf,(start-4)[0 .. *buf-start+3];
     ensures \result==0 || \result==-1;
     ensures \base_addr(*buf)==\base_addr(\old(*buf));
     ensures start<=*buf<=\old(*buf);
@@ -60,6 +64,8 @@ int proof_fse_flush32(fse_in_stream *in,const uint8_t **buf,const uint8_t *start
     requires \valid_read(table+(0 .. 1023));
     requires literal_table_valid(table);
     requires \separated(state,in,table+(0 .. 1023));
+    requires \base_addr(state)!=\base_addr(in) && \base_addr(state)!=\base_addr(table) &&
+      \base_addr(in)!=\base_addr(table);
     assigns *state,*in,\result \from state,in,table[0 .. 1023];
     ensures *state<1024 && input_valid(in);
     ensures 0<=\old(in->accum_nbits)-in->accum_nbits<=10;
@@ -128,16 +134,17 @@ def generate(source, internal, fse):
     body = source[a:b]
     body = re.sub(r'#ifdef LZFSE_PROOF\n.*?#endif\n', '', body, flags=re.S)
     body = replace_once(body, '  uint8_t *lp = bs->literals;',
-                        '  const uint8_t *const buf_initial=buf;\n  uint8_t *lp = bs->literals;')
+                        '  /*@ ghost const uint8_t *buf_initial=buf; */\n  uint8_t *lp = bs->literals;')
     body = replace_once(body, '  for (; lp < lp_end;', loop() + '  for (; lp < lp_end;')
-    for old, new in [('fse_in_init', 'proof_fse_init'), ('fse_in_flush', 'proof_fse_flush32'),
-                     ('fse_decode_u32', 'proof_fse_decode'), ('load8', 'proof_load8'),
-                     ('memset', 'proof_memset')]:
-        body = re.sub(r'\b' + old + r'\b', new, body)
+    # Callees become their models by macro, so the body text stays shipping.
+    renames = ''.join('#define %s %s\n' % pair for pair in [
+        ('fse_in_init', 'proof_fse_init'), ('fse_in_flush', 'proof_fse_flush32'),
+        ('fse_decode_u32', 'proof_fse_decode'), ('load8', 'proof_load8'),
+        ('memset', 'proof_memset')])
     return ('#define LZFSE_DECODE_COPY_MARGIN 64\n#include <stdint.h>\n#include <stddef.h>\n'
             '#include <limits.h>\n' + native_types(internal, fse) + MODELS +
             '\n#define FSE_LOOKAHEAD_REFILL 0\n#define LZFSE_HOT(x) proof_##x\n#define LZFSE_HOT_ATTR\n' +
-            CONTRACT + body)
+            renames + CONTRACT + body)
 
 
 def failed_goals(log):
@@ -166,11 +173,11 @@ def main():
     if args.mutants:
         variants = {
             'drop_refill_before_lp2':
-                ('    if (proof_fse_flush32(&in, &buf, buf_start) != 0)\n'
+                ('    if (fse_in_flush(&in, &buf, buf_start) != 0)\n'
                  '      return -1; // [25, 23] bits\n    lp[2] = ',
                  '    lp[2] = '),
             'drop_refill_before_lp0':
-                ('    if (proof_fse_flush32(&in, &buf, buf_start) != 0)\n'
+                ('    if (fse_in_flush(&in, &buf, buf_start) != 0)\n'
                  '      return -1; // [25, 23] bits\n    lp[0] = ',
                  '    lp[0] = '),
             'tail_overrun_margin':

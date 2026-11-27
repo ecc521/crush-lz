@@ -76,6 +76,7 @@ def generate(source):
      ensures state->written==\old(state->written)+(state->dest-\old(state->dest));
      ensures 0<=state->dest_end-state->dest;
      ensures 0<=state->dest-\old(state->dest)<=4*state->bmp_cnt+ZBM_BITMAP_BYTECNT;
+     ensures proof_table_ok(&state->bmap_num_tbl[0]);
     */
     '''
     a=source.index('static int zbm_build_metadata(');b=source.index('/*\n * Exact nibble count',a)

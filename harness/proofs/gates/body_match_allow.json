@@ -1,0 +1,6 @@
+{
+  "lzvn_decode:arm64-apple": "Portable switch decoder, built only without labels-as-values (MSVC), which is not a primary configuration. Every primary configuration builds the computed-goto body that frama/lzvn_decode_native.py proves together with this contract (BRIDGED).",
+  "lzvn_decode:x86_64-v3-apple": "Portable switch decoder, built only without labels-as-values (MSVC), which is not a primary configuration. Every primary configuration builds the computed-goto body that frama/lzvn_decode_native.py proves together with this contract (BRIDGED).",
+  "lzvn_decode:x86_64-portable": "Portable switch decoder, built only without labels-as-values (MSVC), which is not a primary configuration. Every primary configuration builds the computed-goto body that frama/lzvn_decode_native.py proves together with this contract (BRIDGED).",
+  "lzvn_decode:aarch64-linux": "Portable switch decoder, built only without labels-as-values (MSVC), which is not a primary configuration. Every primary configuration builds the computed-goto body that frama/lzvn_decode_native.py proves together with this contract (BRIDGED)."
+}

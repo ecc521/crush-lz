@@ -6,6 +6,12 @@ import sys
 sys.dont_write_bytecode = True
 from wp_common import verify
 
+TRANSFORMED = {
+    'fast_backscan': 'the backscan loop at the end of crushlzfse_fast_find (fast_match.h), copied verbatim '
+                     '(generate() asserts its marker is unique) into a wrapper whose requires state the loop-entry '
+                     'facts; they are not bridged to the call site, which the bounded CBMC target crushlzfse_fast_find covers',
+}
+
 
 def generate(source):
     marker = '  while (mpos > anchor'
@@ -53,7 +59,7 @@ def main():
     source = (root / 'crates/crushlzfse/csrc/fast_match.h').read_text()
     output = root / 'harness/build/proofs-frama-lzvn-fast-back'
     output.mkdir(parents=True, exist_ok=True)
-    verify('fast_backscan', generate(source), output, ['fast_backscan'], 10, split=True)
+    verify('fast_backscan', generate(source), output, ['fast_backscan'], 10, split=True, transformed=TRANSFORMED)
     if args.mutants:
         old = 'mpos > anchor && mref > 0'
         assert source.count(old) == 1

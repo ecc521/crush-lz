@@ -7,7 +7,6 @@
 
 int nondet_int(void);
 _Bool nondet_bool(void);
-uint16_t nondet_uint16(void);
 
 void harness(void)
 {
@@ -40,20 +39,13 @@ void harness(void)
     __CPROVER_assume(src_end >= pos + 16);
     __CPROVER_assume(src_end <= src_size);
 
-    /* Historical match table entries are earlier positions: 0 <= entry < pos */
-    uint16_t entry_short = nondet_uint16();
-    __CPROVER_assume(entry_short < pos);
-
-    uint64_t v = load8(src + pos);
-    uint32_t h = crushlzfse_fast_hash(v, min_match, hash_bits, CRUSHLZFSE_FAST_PRIME);
-    table[h] = entry_short;
-
-    if (long_table) {
-        uint16_t entry_long = nondet_uint16();
-        __CPROVER_assume(entry_long < pos);
-        uint32_t hl = crushlzfse_fast_hash(v, 8, hash_bits, CRUSHLZFSE_FAST_PRIME);
-        ltable[hl] = entry_long;
-    }
+    /* Every table entry is an earlier position. The hash is replaced by its
+     * contract, so the probed slot is any slot. */
+    __CPROVER_assume(__CPROVER_forall {
+        size_t i; (i < table_entries) ==> table[i] < pos });
+    if (long_table)
+        __CPROVER_assume(__CPROVER_forall {
+            size_t j; (j < table_entries) ==> ltable[j] < pos });
 
     lzfse_offset ref = 0;
     uint32_t best = crushlzfse_fast_best(src, pos, src_end, min_match, hash_bits,

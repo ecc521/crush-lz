@@ -1,4 +1,4 @@
-/* producer-sha256: 050a1b2e1170ed671d8929e48494635a2c69998a2341f60735981d646b666a1b */
+/* producer-sha256: fbd739d8cfeb55d0d4644d843610d411e584780337a8b7296a589283263707bb */
 /* The allocation initializer in crushlzfse_decode_buffer zeroes both FSE
  * tables, including entries left unwritten by underfull block frequencies. */
 #include "proof.h"

@@ -29,6 +29,11 @@ void harness(void)
     /* 1. NULL handling */
     __CPROVER_assert(crushlzfse_scratch_size(NULL) == 0, "null params scratch size is 0");
 
+    /* Any params, valid or not: sizing clamps rather than rejects. */
+    crushlzfse_encode_params any = nondet_params();
+    __CPROVER_assert(crushlzfse_scratch_size(&any) >= sizeof(lzfse_encoder_state),
+                     "any params scratch size covers state header");
+
     /* 2. Valid parameter configurations */
     crushlzfse_encode_params p = nondet_params();
     int valid = 0;

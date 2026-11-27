@@ -1,7 +1,12 @@
-/* Actual ARM64 lookahead refill, including the previous-word register. */
+/* Actual ARM64 lookahead refill, including the previous-word register.
+   PROOF_NO_LOOKAHEAD: the x86-64 plain refill under the same contract. */
 #include "proof.h"
 #include "lzfse_fse.h"
+#ifdef PROOF_NO_LOOKAHEAD
+_Static_assert(FSE_LOOKAHEAD_REFILL==0,"this target must execute the plain refill");
+#else
 _Static_assert(FSE_LOOKAHEAD_REFILL==1,"this target must execute ARM64 lookahead");
+#endif
 size_t nondet_size(void);
 uint64_t nondet_u64(void);
 int32_t nondet_i32(void);

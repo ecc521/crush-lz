@@ -5,8 +5,9 @@
  * declarations in lzfse_internal.h. Include after lzfse_internal.h and
  * before lzfse_decode_base.c.
  *
- * Table validity is the ghost lzfse_proof_tables_ok (lzfse_internal.h).
- * Each clause states what the frame needs; the evidence for it is:
+ * Table validity is LZFSE_PROOF_TABLES_OK: one arbitrary row per table, at
+ * the ghost indices of lzfse_internal.h. Each clause states what the frame
+ * needs; the evidence for it is:
  *   fse_init_decoder_table        footprint: fse_init_decoder_table target;
  *                                 rows: fse_literal_table_valid (zero seed)
  *                                 and fse_literal_table_preserve (valid
@@ -31,17 +32,14 @@
 #error "build with -DLZFSE_PROOF_FRAME_INTERFACE"
 #endif
 
-//  The builders keep every table row valid on success, given valid rows
-//  before (lzfse_proof_tables_ok, see lzfse_internal.h). Their row values
-//  are abstracted into the ghost, but their real table writes stay in the
-//  write frame.
-#define LZFSE_PROOF_BUILDER_TABLE_CONTRACT                                    \
-  __CPROVER_requires(lzfse_proof_tables_ok == 1)                            \
-  __CPROVER_assigns(lzfse_proof_tables_ok,                                   \
-                    __CPROVER_object_upto(t,                                 \
+//  The builders keep the queried row valid on success, given it was valid
+//  before; their real table writes stay in the write frame.
+#define LZFSE_PROOF_BUILDER_TABLE_CONTRACT(ROW_OK)                            \
+  __CPROVER_requires(LZFSE_PROOF_TABLE_QUERIES_PICKED && (ROW_OK))           \
+  __CPROVER_assigns(__CPROVER_object_upto(t,                                 \
                       (size_t)(nstates + FSE_DECODER_TABLE_SLACK) * sizeof *t)) \
   __CPROVER_ensures(__CPROVER_return_value == 0 || __CPROVER_return_value == -1) \
-  __CPROVER_ensures(lzfse_proof_tables_ok == (__CPROVER_return_value == 0))
+  __CPROVER_ensures(__CPROVER_return_value == 0 ==> (ROW_OK))
 
 int fse_init_decoder_table(int nstates, int nsymbols,
                            const uint16_t *__restrict freq,
@@ -51,7 +49,7 @@ __CPROVER_requires(nstates == LZFSE_ENCODE_LITERAL_STATES &&
 __CPROVER_requires(__CPROVER_r_ok(freq, (size_t)nsymbols * sizeof *freq))
 __CPROVER_requires(__CPROVER_w_ok(t, (size_t)(nstates + FSE_DECODER_TABLE_SLACK) * sizeof *t))
 __CPROVER_requires(!__CPROVER_same_object(freq, t))
-LZFSE_PROOF_BUILDER_TABLE_CONTRACT;
+LZFSE_PROOF_BUILDER_TABLE_CONTRACT(LZFSE_PROOF_LITERAL_QUERY_OK(t));
 
 int fse_init_value_decoder_table(int nstates, int nsymbols,
                                  const uint16_t *__restrict freq,
@@ -67,7 +65,10 @@ __CPROVER_requires((nstates == LZFSE_ENCODE_L_STATES && nsymbols == LZFSE_ENCODE
 __CPROVER_requires(__CPROVER_r_ok(freq, (size_t)nsymbols * sizeof *freq))
 __CPROVER_requires(__CPROVER_w_ok(t, (size_t)(nstates + FSE_DECODER_TABLE_SLACK) * sizeof *t))
 __CPROVER_requires(!__CPROVER_same_object(freq, t))
-LZFSE_PROOF_BUILDER_TABLE_CONTRACT;
+LZFSE_PROOF_BUILDER_TABLE_CONTRACT(
+    (symbol_vbits != l_extra_bits || LZFSE_PROOF_L_QUERY_OK(t)) &&
+    (symbol_vbits != m_extra_bits || LZFSE_PROOF_M_QUERY_OK(t)) &&
+    (symbol_vbits != d_extra_bits || LZFSE_PROOF_D_QUERY_OK(t)));
 
 //  The x86 dispatch proof adds the dispatcher's CPUID memo.
 #ifndef LZFSE_PROOF_HOT_EXTRA_ASSIGNS
@@ -93,7 +94,7 @@ __CPROVER_requires(header1->literal_state[0] < LZFSE_ENCODE_LITERAL_STATES &&   
                    header1->literal_state[1] < LZFSE_ENCODE_LITERAL_STATES &&           \
                    header1->literal_state[2] < LZFSE_ENCODE_LITERAL_STATES &&           \
                    header1->literal_state[3] < LZFSE_ENCODE_LITERAL_STATES)             \
-__CPROVER_requires(lzfse_proof_tables_ok == 1)                              \
+__CPROVER_requires(LZFSE_PROOF_TABLES_OK(bs))                               \
 __CPROVER_assigns(s->src, bs->current_literal,                                          \
                   __CPROVER_object_upto(bs->literals, sizeof bs->literals))             \
 __CPROVER_ensures(__CPROVER_return_value == 0 || __CPROVER_return_value == -1)          \
@@ -107,7 +108,7 @@ __CPROVER_requires(LZFSE_PROOF_DECODER_BUFFERS(s))                              
 __CPROVER_requires(LZFSE_OFFSET(s->src_end) - LZFSE_OFFSET(s->src_begin) <= PTRDIFF_MAX)                                 \
 __CPROVER_requires(LZFSE_OFFSET(s->dst_end) - LZFSE_OFFSET(s->dst_begin) <= PTRDIFF_MAX)                                 \
 __CPROVER_requires(LZFSE_PROOF_LMD_START(s))                                                                             \
-__CPROVER_requires(lzfse_proof_tables_ok == 1)                                  \
+__CPROVER_requires(LZFSE_PROOF_TABLES_OK(&s->compressed_lzfse_block_state))     \
 __CPROVER_assigns(s->dst,                                                                                                \
                   __CPROVER_object_upto(s->dst_begin, (size_t)(LZFSE_OFFSET(s->dst_end) - LZFSE_OFFSET(s->dst_begin))),  \
                   s->compressed_lzfse_block_state.l_value,                                                               \

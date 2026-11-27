@@ -36,6 +36,23 @@ __CPROVER_ensures(__CPROVER_return_value == d);
  * a few sizes clear of that limit. */
 #define PROOF_MAX_OBJECT ((size_t)1 << 48)
 
+/* The LZVN Pareto front's ghost position and slot (lzvn_encode_base.h).
+ * They start at zero like any static; a harness whose contracts mention them
+ * assigns nondeterministic values before the call. */
+#ifdef LZVN_OPTIMAL_PROOF
+#include <stdint.h>
+int32_t lzvn_proof_front_pos;
+int32_t lzvn_proof_front_slot;
+#endif
+
+/* The LZFSE block invariant's ghost index (lzfse_internal.h). A harness
+ * whose code under proof states the invariant gives it a nondeterministic
+ * value, so the proof covers every entry. */
+#ifdef CRUSHLZFSE_DISPATCH_PROOF
+#include <stdint.h>
+uint32_t lzfse_proof_block_index;
+#endif
+
 #ifdef PROOF_REACH
 #define PROOF_REACHABLE(cond, name) __CPROVER_assert(!(cond), "reachable: " name)
 #else

@@ -95,7 +95,8 @@ void proof_copy_literal_wide(uint8_t *dst, const uint8_t *src, size_t length);
     assigns dst[0 .. M + LZFSE_DECODE_COPY_MARGIN - 1]; */
 void proof_copy_match(uint8_t *dst, ptrdiff_t D, ptrdiff_t M);
 
-/*@ requires \valid(dst + (0 .. count - 1));
+/*@ requires \object_pointer(dst) && \object_pointer(src);
+    requires \valid(dst + (0 .. count - 1));
     requires \valid_read(src + (0 .. count - 1));
     requires \separated(dst + (0 .. count - 1), src + (0 .. count - 1));
     requires \base_addr(dst) != \base_addr(src);
@@ -116,6 +117,7 @@ START = [
     '\\base_addr(s->dst_begin) == \\base_addr(s->dst)',
     '\\base_addr(s->dst_begin) == \\base_addr(s->dst_end)',
     '0 <= s->dst - s->dst_begin <= s->dst_end - s->dst_begin <= PTRDIFF_MAX',
+    '\\object_pointer(s->dst)',
     '\\valid(s->dst_begin + (0 .. s->dst_end - s->dst_begin - 1))',
     '\\base_addr(s->src_begin) == \\base_addr(s->src)',
     '\\base_addr(s->src_begin) == \\base_addr(s->src_end)',
@@ -164,6 +166,15 @@ CONTRACT = '''
     ensures \\result == LZFSE_STATUS_DST_FULL ==> s->dst == s->dst_end;
     ensures \\result == LZFSE_STATUS_DST_FULL ==> lmd_start(s);
 */\n'''
+
+
+TRANSFORMED = {'proof_lzfse_decode_lmd':
+    'goto ExecuteMatch is peeled: the loop-body tail after the label is copied verbatim once '
+    'before the loop; the stream copy is split into its two fields; the one-compare distance '
+    'check becomes the two-compare form (CBMC lzfse_lmd_distance_check proves them equal); '
+    'callees become their models (lzfse_contract_bridge.py); the two fse_in_flush2 refills, '
+    'the constant 0 on 64-bit, are dropped with their dead error branches; generate() asserts each '
+    'rewritten text occurs exactly once'}
 
 
 def generate(source, internal, fse, arm=False, mutant=None):
@@ -223,6 +234,12 @@ def generate(source, internal, fse, arm=False, mutant=None):
           s->dst_begin[0 .. s->dst_end - s->dst_begin - 1];
         loop variant symbols;
 '''
+    # fse_in_flush2 is the constant 0 on 64-bit targets, so its error branch
+    # is dead code that WP's smoke tests reject; drop the two no-op refills.
+    flush2 = ('    res = fse_in_flush2(&in, &src, src_start);\n'
+              '    if (res) {\n      return LZFSE_STATUS_ERROR;\n    }\n')
+    assert body.count(flush2) == 2
+    body = body.replace(flush2, '')
     copy = '  fse_in_stream in = bs->lmd_in_stream;\n'
     assert body.count(copy) == 1
     body = body.replace(copy, '  fse_in_stream in;\n'
@@ -289,7 +306,8 @@ def main():
     if not args.mutants_only:
         verify('lmd_native', generated, output, ['proof_lzfse_decode_lmd'], 100, split=True,
                include_dirs=['crates/crushlzfse/csrc'], timeout=90,
-               allowed_warnings=(PEDANTIC_POINTER_FRAMES,), parallelism=jobs)
+               allowed_warnings=(PEDANTIC_POINTER_FRAMES,), parallelism=jobs,
+               transformed=TRANSFORMED)
     if args.mutants or args.mutants_only:
         for name in ('no_l_check', 'big_budget', 'wide_margin', 'no_d_check'):
             verify(name, generate(source, internal, fse, args.arm, name), output,

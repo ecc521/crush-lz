@@ -1,24 +1,28 @@
 #!/usr/bin/env python3
-"""Full-domain shipping literal emitter; copy8 is independently checked by CBMC.
+"""Full-domain shipping literal emitter; copy8 and store2 are CBMC targets.
 
-The production emitter body is extracted unchanged. Internal store2 uses the
-standard two-byte memcpy footprint; its value is never read by the encoder.
+The production emitter body is extracted unchanged; loop annotations and
+ghost state are ACSL. Callee contracts are translated from the CBMC
+contracts their targets enforce (lzvn_copy8, lzvn_store2), and a bridge
+wrapper proves the CBMC contract callers replace emit_literal with.
 """
 from pathlib import Path
 import argparse
 import sys
 sys.dont_write_bytecode = True
 from wp_common import verify
+import cbmc_acsl
 
 
 def generate(source):
     a = source.index('LZVN_INLINE unsigned char *emit_literal(')
     b = source.index('// ===============================================================', a)
     body = source[a:b]
-    body = body.replace('  size_t x;', '''  size_t x;
-  unsigned char *const q_base=q;
-  const unsigned char *const p_base=p;
-  const size_t original_L=L;''', 1)
+    body = body.replace('  size_t x;\n', '''  size_t x;
+  /*@ ghost unsigned char *const q_base=q; */
+  /*@ ghost const unsigned char *const p_base=p; */
+  /*@ ghost const size_t original_L=L; */
+''', 1)
     body = body.replace('  while (L > 15)', r'''
   /*@ loop invariant 0<=L<=original_L;
       loop invariant p==p_base+(original_L-L);
@@ -30,22 +34,20 @@ def generate(source):
       loop variant L;
   */
   while (L > 15)''', 1)
-    return r'''
+    store2 = cbmc_acsl.wrapper_contract('lzvn_store2.c', 'proof_store2', 'store2')
+    copy8 = cbmc_acsl.function_clauses(source, 'lzvn_copy8')
+    cbmc = cbmc_acsl.function_clauses(source, 'emit_literal')
+    cbmc_acsl.check_pairs(cbmc)
+    return (r'''
 #include <stdint.h>
 #include <stddef.h>
 #include <limits.h>
 #define LZVN_INLINE static
 #define LZVN_EMIT_BYTE(dst,b) (*(dst)++=(b))
-/*@ requires \valid(q+(0 .. 1)); assigns q[0 .. 1]; */
-void store2(uint8_t *q,uint16_t value);
-/*@ requires \valid(dst+(0 .. n-1));
-    requires \valid_read(src+(0 .. n-1));
-    requires \separated(dst+(0 .. n-1),src+(0 .. n-1));
-    assigns dst[0 .. n-1],\result \from dst,src[0 .. n-1],n;
-    ensures \result==dst+n;
-*/
-uint8_t *lzvn_copy8(uint8_t *dst,const uint8_t *src,size_t n);
-/*@ requires 0<=L<=PTRDIFF_MAX;
+#define store2 proof_store2
+''' + cbmc_acsl.declaration('void proof_store2(unsigned char *destination, uint16_t value)', store2)
+      + cbmc_acsl.declaration('unsigned char *lzvn_copy8(unsigned char *restrict dst, const unsigned char *restrict src, size_t nbytes)', copy8)
+      + r'''/*@ requires 0<=L<=PTRDIFF_MAX;
     requires \base_addr(q)==\base_addr(q1);
     requires 0<=q1-q<=PTRDIFF_MAX;
     requires \valid(q+(0 .. q1-q-1));
@@ -56,7 +58,11 @@ uint8_t *lzvn_copy8(uint8_t *dst,const uint8_t *src,size_t n);
     ensures 0<=\result-q<=q1-q;
     ensures \result==q1 || (L==0 ? \result==q : q<\result);
 */
-''' + body
+''' + body + cbmc_acsl.bridge(
+        'proof_emit_literal_cbmc_contract',
+        'unsigned char *proof_emit_literal_cbmc_contract(const unsigned char *p, unsigned char *q, unsigned char *q1, size_t L)',
+        'return emit_literal(p, q, q1, L);', cbmc,
+        extra=['cbmc_object_size: q1-q<=PTRDIFF_MAX && L<=PTRDIFF_MAX']))
 
 
 def main():
@@ -67,11 +73,13 @@ def main():
     source=(root/'crates/crushlzfse/csrc/lzvn_encode_base.c').read_text()
     output=root/'harness/build/proofs-frama-lzvn-literal'
     output.mkdir(parents=True,exist_ok=True)
-    verify('literal',generate(source),output,['emit_literal'],122,split=True)
+    verify('literal',generate(source),output,['emit_literal','proof_emit_literal_cbmc_contract'],122,split=True,
+           harness_functions=['proof_emit_literal_cbmc_contract'])
     if args.mutants:
         for name,old,new in [
             ('literal_no_capacity','if ((size_t)(q1 - q) <= L + 10)','if (0)'),
             ('literal_no_progress','L -= x;','L -= 0;'),
+            ('literal_pointer_past_end','if ((size_t)(q1 - q) <= L + 10)','if (q + L + 10 >= q1)'),
         ]:
             a=source.index('LZVN_INLINE unsigned char *emit_literal(')
             b=source.index('// ===============================================================',a)

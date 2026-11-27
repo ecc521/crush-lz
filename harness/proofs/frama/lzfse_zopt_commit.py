@@ -51,7 +51,7 @@ def generate(source, mutant=None):
     # Annotate inner reparse tuple commit loop
     reparse_inner = '      for (int32_t t = 0; t < z->best_n_tuples; t++) {\n        uint32_t L = z->best_tup_L[t], M = z->best_tup_M[t], D = z->best_tup_D[t];'
     assert reparse_inner in fn_body
-    reparse_inner_rep = r'''      lzfse_offset lit_start = s->src_literal;
+    reparse_inner_rep = r'''      //@ ghost lzfse_offset lit_start = s->src_literal;
       /*@ loop invariant 0 <= t <= z->best_n_tuples;
           loop invariant s->dst_begin == \at(s->dst_begin, Pre);
           loop invariant s->dst_end == \at(s->dst_end, Pre);
@@ -100,7 +100,7 @@ def generate(source, mutant=None):
     # Annotate standard commit loop
     std_loop = '    for (int32_t t = 0; t < z->best_n_tuples; t++) {\n      if (next_split < n_splits && t == split_at[next_split]) {'
     assert std_loop in fn_body
-    std_replacement = r'''    lzfse_offset lit_start = s->src_literal;
+    std_replacement = r'''    //@ ghost lzfse_offset lit_start = s->src_literal;
     /*@ loop invariant 0 <= t <= z->best_n_tuples;
         loop invariant 0 <= next_split <= n_splits;
         loop invariant lit_start == \at(s->src_literal, Pre);
@@ -170,6 +170,9 @@ def generate(source, mutant=None):
     requires \valid_read(z->best_tup_D + (0 .. z->best_n_tuples - 1));
     requires \valid_read(z->tuple_start_pos + (0 .. z->best_n_tuples));
     requires \valid_read(z->split_at + (0 .. n_splits - 1));
+    requires \object_pointer(z->split_at) && \object_pointer(z->best_tup_L);
+    requires \object_pointer(z->best_tup_M) && \object_pointer(z->best_tup_D);
+    requires s->src == \null || \object_pointer(s->src);
     requires (\forall integer i; 0 <= i < n_splits ==> (0 <= z->split_at[i] <= z->best_n_tuples));
     requires (\forall integer i; 0 <= i < n_splits - 1 ==> (z->split_at[i] <= z->split_at[i + 1]));
     requires z->tuple_start_pos[0] == 0;
@@ -207,8 +210,8 @@ int lzfse_zopt_commit(lzfse_encoder_state *s, lzfse_zopt_scratch *z,
 #include <string.h>
 
 #define LZFSE_STATUS_OK 0
-#define LZFSE_STATUS_DST_FULL -1
-#define LZFSE_STATUS_ERROR -2
+#define LZFSE_STATUS_DST_FULL -2
+#define LZFSE_STATUS_ERROR -3
 
 #define LZFSE_ENCODE_L_SYMBOLS 20
 #define LZFSE_ENCODE_M_SYMBOLS 20
@@ -285,11 +288,12 @@ int run_dp_range(lzfse_encoder_state *s, lzfse_zopt_scratch *z,
     requires s->dst_begin <= s->dst <= s->dst_end;
     requires s->src_literal + (lzfse_offset)n_literals <= s->src_end;
     assigns s->dst, s->src_literal;
-    ensures \result == 0 || \result == -1 || \result == -2;
+    ensures \result == 0 || \result == -2;
     ensures s->dst_begin == \old(s->dst_begin);
     ensures s->dst_end == \old(s->dst_end);
     ensures s->dst_begin <= s->dst <= s->dst_end;
-    ensures s->src_literal == \old(s->src_literal) + (lzfse_offset)n_literals;
+    ensures \result == 0 ==> s->src_literal == \old(s->src_literal) + (lzfse_offset)n_literals;
+    ensures \result != 0 ==> s->src_literal == \old(s->src_literal);
 */
 int lzfse_backend_literals(lzfse_encoder_state *s, size_t n_literals);
 
@@ -301,18 +305,19 @@ int lzfse_backend_literals(lzfse_encoder_state *s, size_t n_literals);
     requires match->ref >= 0;
     requires match->ref < match->pos;
     assigns s->dst, s->src_literal;
-    ensures \result == 0 || \result == -1 || \result == -2;
+    ensures \result == 0 || \result == -2;
     ensures s->dst_begin == \old(s->dst_begin);
     ensures s->dst_end == \old(s->dst_end);
     ensures s->dst_begin <= s->dst <= s->dst_end;
-    ensures s->src_literal == match->pos + (lzfse_offset)match->length;
+    ensures \result == 0 ==> s->src_literal == match->pos + (lzfse_offset)match->length;
+    ensures \result != 0 ==> s->src_literal == \old(s->src_literal);
 */
 int lzfse_backend_match(lzfse_encoder_state *s, const lzfse_match *match);
 
 /*@ requires \valid(s);
     requires s->dst_begin <= s->dst <= s->dst_end;
     assigns s->dst;
-    ensures \result == 0 || \result == -1 || \result == -2;
+    ensures \result == 0 || \result == -2 || \result == -3;
     ensures s->dst_begin == \old(s->dst_begin);
     ensures s->dst_end == \old(s->dst_end);
     ensures s->dst_begin <= s->dst <= s->dst_end;

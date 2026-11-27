@@ -8,6 +8,10 @@ from wp_common import verify
 import re
 
 
+# Proves shift_right_8: Bit-Shift rewrites a constant shift as a division.
+BITSHIFT = ('-wp-auto', 'wp:bitshift')
+
+
 def generate(source):
     start = source.index('LZFSE_INLINE int crushlzfse_encode_base_lazy_hw(')
     end = source.index('// One instantiation per width in the level table', start)
@@ -16,7 +20,7 @@ def generate(source):
 
     loop_entry = '  while (ip < ilimit) {'
     assert body.count(loop_entry) == 1
-    body = body.replace(loop_entry, loop_entry + '\n    const lzfse_offset loop_entry_ip = ip;', 1)
+    body = body.replace(loop_entry, loop_entry + '\n    //@ ghost lzfse_offset loop_entry_ip = ip;', 1)
 
     no_match = '    if (ml == 0) {'
     assert body.count(no_match) == 1
@@ -89,10 +93,7 @@ def generate(source):
 ''' + loop, 1)
 
     body = body.replace('LZFSE_INLINE int crushlzfse_encode_base_lazy_hw(', r'''
-/*@ axiomatic ShiftRight8 {
-      axiom shift_right_8: \forall integer x; 0 <= x <= 65536 ==> (x >> 8) == x / 256;
-    }
-*/
+/*@ lemma shift_right_8: \forall integer x; 0 <= x <= 65536 ==> (x >> 8) == x / 256; */
 
 /*@ requires \valid(s);
     requires 0 <= s->src_end <= 65536;
@@ -102,6 +103,7 @@ def generate(source):
     requires 1 <= hash_width <= 32;
     requires 0 <= lookahead <= 2;
     requires \valid_read(s->src + (0 .. s->src_end-1));
+    requires s->src_end == 0 ==> s->src == \null || \object_pointer(s->src);
     requires \valid(hist_pos + (0 .. (((1<<hash_bits)*hash_width)-1)));
     requires \valid(hist_tag + (0 .. (((1<<hash_bits)*hash_width) + 16 - 1)));
     requires \valid(hist_cursor + (0 .. ((1<<hash_bits)-1)));
@@ -189,8 +191,9 @@ void crushlzfse_lazy_insert(const uint8_t *src, lzfse_offset pos, int hash_shift
 */
 int lzfse_backend_literals(lzfse_encoder_state *s, lzfse_offset L);
 
-/*@ requires 0 <= anchor <= start;
+/*@ requires 0 <= anchor <= start && anchor == s->src_literal && start - anchor <= 0xffffffff;
     requires start + ml <= s->src_end - 8;
+    requires 1 <= rep && rep <= 262139 && 0 <= start - (lzfse_offset)rep;
     requires \valid(s);
     assigns s->src_literal;
     ensures \result == 0 || \result == -2;
@@ -211,15 +214,15 @@ def main():
     output = root / 'harness/build/proofs-frama-lzfse-lazy-loop'
     output.mkdir(parents=True, exist_ok=True)
     verify('lazy_loop', generate(source), output, ['crushlzfse_encode_base_lazy_hw'], 20,
-           split=False)
+           split=False, extra_args=BITSHIFT)
     if args.mutants:
         old = 'ip += ((ip - anchor) >> 8) + 1;'
         assert source.count(old) == 1
         generated = generate(source)
         assert generated.count(old) == 1
-        verify('lazy_no_progress', generated.replace(old, 'ip = loop_entry_ip;'),
+        verify('lazy_no_progress', generated.replace(old, ';'),
                output, ['crushlzfse_encode_base_lazy_hw'], 10, False,
-               split=False, timeout=5, parallelism=2)
+               split=False, timeout=5, parallelism=2, extra_args=BITSHIFT)
 
 
 if __name__ == '__main__':

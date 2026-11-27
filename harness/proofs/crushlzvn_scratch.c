@@ -9,8 +9,23 @@ crushlzvn_encode_params nondet_params(void);
 int nondet_int(void);
 _Bool nondet_bool(void);
 
+/* The size queries clamp out-of-range fields instead of rejecting them, so
+ * every input, valid or not, gives a usable size. */
+static void any_params_sizes(void)
+{
+    crushlzvn_encode_params q = nondet_params();
+    size_t s = crushlzvn_scratch_size(&q);
+    __CPROVER_assert(s > 0 && s <= PROOF_MAX_OBJECT, "any params: scratch size in range");
+    size_t z = lzvn_zopt_scratch_size(nondet_int(), nondet_int());
+    __CPROVER_assert(z > 0 && z <= PROOF_MAX_OBJECT, "any zopt arguments: size in range");
+    size_t k = lzvn_pareto_scratch_size(nondet_int());
+    __CPROVER_assert(k > 0 && k <= PROOF_MAX_OBJECT, "any pareto_k: size in range");
+    __CPROVER_assert(crushlzvn_scratch_size(NULL) == 0, "null params scratch size is 0");
+}
+
 void harness(void)
 {
+    any_params_sizes();
     crushlzvn_encode_params p = nondet_params();
     __CPROVER_assume(crushlzvn_params_valid(&p) == 1);
 
@@ -56,6 +71,11 @@ void harness(void)
         crushlzvn_regions r = crushlzvn_carve_optimal(scratch, cand_cap,
                                                       p.p.optimal.hash_bits,
                                                       p.p.optimal.pareto_k);
+        crushlzvn_regions alt = crushlzvn_carve_optimal_alt(scratch);
+        r.alt_tmp = alt.alt_tmp;
+        r.alt_hist_pos = alt.alt_hist_pos;
+        r.alt_hist_value = alt.alt_hist_value;
+        r.alt_hist_cursor = alt.alt_hist_cursor;
 
         size_t zopt_sz = lzvn_zopt_scratch_size(cand_cap, p.p.optimal.hash_bits);
         size_t pareto_sz = lzvn_pareto_scratch_size(p.p.optimal.pareto_k);

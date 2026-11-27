@@ -22,7 +22,7 @@ void harness(void)
     const void *src = src_buf;
 
     _Bool test_error = nondet_bool();
-    crushlzbitmap_params params_val;
+    crushlzbitmap_params params_val = nondet_params();
     const crushlzbitmap_params *params = NULL;
     _Bool supply_scratch = nondet_bool();
     void *scratch = NULL;
@@ -73,11 +73,16 @@ void harness(void)
 
     /* Valid encoding path */
     _Bool test_simple_api = nondet_bool();
+    _Bool any_params = 0;
     int level = nondet_int();
 
     if (!test_simple_api) {
         _Bool use_default = nondet_bool();
-        if (!use_default) {
+        any_params = nondet_bool();
+        if (any_params) {
+            /* Whatever the caller fills in; zbm_validate_params filters it. */
+            params = &params_val;
+        } else if (!use_default) {
             __CPROVER_assume(level >= CRUSHLZBITMAP_LEVEL_MIN && level <= CRUSHLZBITMAP_LEVEL_MAX);
             crushlzbitmap_params_for_level(level, &params_val);
             params = &params_val;
@@ -115,6 +120,7 @@ void harness(void)
     /* Reachability witnesses for valid execution */
     PROOF_REACHABLE(!test_error && test_simple_api && out > 0, "simple api success");
     PROOF_REACHABLE(!test_error && !test_simple_api && out > 0, "advanced api success");
+    PROOF_REACHABLE(!test_error && any_params && out > 0, "caller params success");
     PROOF_REACHABLE(!test_error && out > 0 && src_size == 0, "empty input success");
     PROOF_REACHABLE(!test_error && out > 0 && src_size > 0 && src_size <= CRUSHLZBITMAP_CHUNK_SIZE, "single chunk input success");
     PROOF_REACHABLE(!test_error && supply_scratch && out > 0, "caller scratch success");

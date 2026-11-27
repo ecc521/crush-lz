@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """Check the frame's hot-loop contracts against the shipping-step proofs.
 
-The frame carries table validity in one ghost bit. In these lemmas that bit is
-interpreted as the actual literal or LMD row predicate. Establishing that
-interpretation in the frame remains a separate builder-composition obligation.
+The frame states table validity as LZFSE_PROOF_TABLES_OK: the row predicates
+at arbitrary ghost indices, so a passing frame proof holds for every row.
+These lemmas read that clause as its universal form, the literal or LMD
+table predicate. lzfse_table_builder_bridge checks that the clause is the
+queried rows of storage and that each row predicate implies the step one.
 """
 from pathlib import Path
 import argparse
@@ -19,7 +21,10 @@ from wp_common import verify
 
 
 def frame_preprocess(margin):
-    probe = '#include "lzfse_internal.h"\n#include "lzfse_frame_interface.h"\n'
+    # Keep the table clause as one token so it can be read universally.
+    probe = ('#include "lzfse_internal.h"\n#undef LZFSE_PROOF_TABLES_OK\n'
+             '#define LZFSE_PROOF_TABLES_OK(bs) lzfse_proof_tables_all_rows\n'
+             '#include "lzfse_frame_interface.h"\n')
     result = subprocess.run(
         ['gcc', '-E', '-P', '-DLZFSE_PROOF', '-DLZFSE_EXACT_FSE',
          '-DLZFSE_PROOF_FRAME_INTERFACE', '-DCRUSH_SIMD_PORTABLE',
@@ -31,7 +36,7 @@ def frame_preprocess(margin):
 
 
 def generate(margin, mutant=None):
-    source, _ = bridge.generate(margin)
+    source, _, _ = bridge.generate(margin)
     pre = frame_preprocess(margin)
     if mutant == 'literal_only_success':
         old = '__CPROVER_ensures(__CPROVER_return_value == 0 || __CPROVER_return_value == -1)'
@@ -57,8 +62,8 @@ def generate(margin, mutant=None):
     names = []
     for kind, signature, params, args, table_pred in signatures:
         contract = bridge.contract(pre, signature, False)
-        assert contract.count('lzfse_proof_tables_ok == 1') == 1
-        contract = contract.replace('lzfse_proof_tables_ok == 1', table_pred)
+        assert contract.count('lzfse_proof_tables_all_rows') == 1
+        contract = contract.replace('lzfse_proof_tables_all_rows', table_pred)
         name = 'bridge_frame_' + kind
         assertions = (''.join(f'  //@ assert {clause};\n' for clause in lmd.START)
                       if kind == 'lmd' else '')
@@ -92,14 +97,15 @@ def main():
     if not args.mutants_only:
         verify('frame_step_' + str(margin), source, output, names, 100, split=True,
                include_dirs=['crates/crushlzfse/csrc'], timeout=60,
-               allowed_warnings=(bridge.POINTER_FROM_WARNINGS,), parallelism=2)
+               allowed_warnings=(bridge.POINTER_FROM_WARNINGS,), parallelism=2,
+               harness_functions=names, extra_args=bridge.BITRANGE)
     if args.mutants or args.mutants_only:
         for mutant in ('literal_only_success', 'lmd_missing_span'):
             changed, names = generate(margin, mutant)
             verify(mutant, changed, output, names, 100, expected=False,
                    split=True, include_dirs=['crates/crushlzfse/csrc'],
                    timeout=30, allowed_warnings=(bridge.POINTER_FROM_WARNINGS,),
-                   parallelism=2)
+                   parallelism=2, harness_functions=names, extra_args=bridge.BITRANGE)
     assert before == {path: hashlib.sha256(path.read_bytes()).hexdigest()
                       for path in dependencies}, 'imported contract source changed during verification'
 

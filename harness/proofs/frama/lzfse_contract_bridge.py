@@ -22,7 +22,8 @@ tables_ok is instantiated with the translation of LZFSE_LMD_TABLES_OK, which
 is sound because the LMD proof holds for every interpretation of it.
 
 Translation: rw_ok/w_ok/r_ok become \\valid/\\valid_read of the byte range
-(or of the object for sizeof *p, or of N elements for N * sizeof *p);
+(or of the object for sizeof *p, or of N elements for N * sizeof *p), with
+\\object_pointer(p), since CBMC requires a live object even for size 0;
 same_object becomes equality of \\base_addr; POINTER_OFFSET(p) becomes
 \\offset(p) on byte pointers; forall, old and return_value map
 directly; object_upto(p, n) in a frame becomes p[0 .. n - 1].
@@ -36,6 +37,7 @@ sys.dont_write_bytecode = True
 from wp_common import verify
 import lzfse_lmd_native as LMD
 import lzfse_literals_native as LIT
+import lzfse_literals_native32 as N32
 
 ROOT = Path(__file__).resolve().parents[3]
 CSRC = ROOT / 'crates/crushlzfse/csrc'
@@ -44,7 +46,7 @@ CSRC = ROOT / 'crates/crushlzfse/csrc'
 BYTE_POINTERS = ('dst', 'src', 'buf', 'buf_start', 'ptr', 'lit', '*pbuf')
 
 
-def preprocess(margin):
+def preprocess(margin, extra=()):
     # The row macros are probed on their own, then renamed inside the table
     # macros so the table predicates quantify over a named row predicate.
     probe = ('#include "lzfse_decode_base.c"\n'
@@ -64,7 +66,7 @@ def preprocess(margin):
              'PROBE_LITERAL_TABLE LZFSE_LITERAL_TABLE_OK(t) PROBE_END\n')
     out = subprocess.run(
         ['gcc', '-E', '-P', '-DLZFSE_PROOF', '-DLZFSE_EXACT_FSE', '-DCRUSH_SIMD_PORTABLE',
-         '-DHAVE_LABELS_AS_VALUES=0', f'-DLZFSE_DECODE_COPY_MARGIN={margin}',
+         '-DHAVE_LABELS_AS_VALUES=0', f'-DLZFSE_DECODE_COPY_MARGIN={margin}', *extra,
          '-I', str(CSRC), '-I', str(ROOT / 'crates/lzbitmap/csrc'), '-x', 'c', '-'],
         input=probe, capture_output=True, text=True, check=True).stdout
     # Clang (also invoked as gcc on macOS) prints the C `restrict` keyword
@@ -136,6 +138,11 @@ def range_of(p, n):
     return f'{p} + (0 .. ({n}) - 1)'
 
 
+# CBMC's r_ok(p, 0) still needs a live object.
+def live(p):
+    return f'\\object_pointer({p}) && '
+
+
 def translate(text):
     out = ''
     i = 0
@@ -169,9 +176,9 @@ def translate(text):
             assert is_byte_pointer(args[0]), ('offset of a non-byte pointer', args[0])
             out += f'\\offset({args[0]})'
         elif name in ('r_ok',):
-            out += f'\\valid_read({range_of(args[0], args[1])})'
+            out += f'({live(args[0])}\\valid_read({range_of(args[0], args[1])}))'
         elif name in ('w_ok', 'rw_ok'):
-            out += f'\\valid({range_of(args[0], args[1])})'
+            out += f'({live(args[0])}\\valid({range_of(args[0], args[1])}))'
         elif name == 'old':
             out += f'\\old({args[0]})'
         else:
@@ -303,20 +310,26 @@ def lemma(name, outer_contract, outer_decl, inner_name, inner_contract, inner_de
             f'{outer_contract}\n{outer_decl} {{\n  {call}\n}}\n')
 
 
-# The trusted facts of the bridge: the values of 1 << v for the shift widths
-# the row predicates use, and x >> 3 as a division for the refill width (C
-# arithmetic on small non-negative integers, not a property of the code).
-# WP evaluates such shifts only for literal constants.
-SHIFTS = ('/*@ axiomatic Shifts {\n    axiom shift_values: \\forall integer v; 0 <= v <= 16 ==>\n'
+# The values of 1 << v for the shift widths the row predicates use, and
+# x >> 3 as a division for the refill width. WP evaluates such shifts only
+# for literal constants, so these are lemmas proved under BITRANGE.
+SHIFTS = ('/*@ lemma shift_values: \\forall integer v; 0 <= v <= 16 ==>\n'
           '      ((uint32_t)1 << v) == (' +
           ''.join(f'v == {v} ? {1 << v} : ' for v in range(16)) + '65536);\n'
-          '    axiom shift_right_3: \\forall integer x; 0 <= x <= 63 ==> (x >> 3) == x / 8;\n  }\n*/\n')
+          '    lemma shift_right_3: \\forall integer x; 0 <= x <= 63 ==> (x >> 3) == x / 8;\n*/\n')
+
+
+# SMT alone does not bound a signed land or evaluate these shifts; WP's
+# range and bit tactics (BITRANGE) prove them. The literal row clauses need
+# the mask bound.
+MASK_RANGE = '/*@ lemma literal_mask_range: \\forall int32_t e; 0 <= (e & 0xff) <= 0xff;\n*/\n'
+BITRANGE = ['-wp-auto', 'wp:bitrange,wp:range,wp:bitshift', '-wp-auto-depth', '20', '-wp-auto-width', '40']
 
 
 # Mutations of the CBMC clauses (preprocessed text) that must break a lemma.
 MUTANTS = {
     'refill_extra_byte': ('__CPROVER_r_ok(buf_start, (size_t)(__CPROVER_POINTER_OFFSET(*pbuf) - __CPROVER_POINTER_OFFSET(buf_start)))',
-                          '__CPROVER_r_ok(buf_start, (size_t)(__CPROVER_POINTER_OFFSET(*pbuf) - __CPROVER_POINTER_OFFSET(buf_start)) + 1)', 4),
+                          '__CPROVER_r_ok(buf_start, (size_t)(__CPROVER_POINTER_OFFSET(*pbuf) - __CPROVER_POINTER_OFFSET(buf_start)) + 1)', 2),
     'literal_count_over_limit': ('__CPROVER_requires(header1->n_literals <= (4 * 10000))',
                                  '__CPROVER_requires(header1->n_literals <= (4 * 10000 + 1))', 1),
     'value_result_past_l_limit': ('__CPROVER_ensures(__CPROVER_return_value <= (table_offset == 0 ? 315 :',
@@ -363,7 +376,7 @@ def generate(margin, mutant=None):
             '#define LZFSE_STATUS_ERROR -3\n'
             '#define LZFSE_PROBE_SIZEOF_bs__literals (40000 + LZFSE_DECODE_COPY_MARGIN - 1)\n')
     lit_pred = re.search(r'predicate literal_table_valid\(int32_t \*t\)=.*?;\n', LIT.MODELS, re.S).group(0)
-    parts = [head, SHIFTS,
+    parts = [head, MASK_RANGE, SHIFTS,
              '/*@ predicate cbmc_value_row_ok(fse_value_decoder_entry e, integer nstates, '
              'integer limit) = ' + value_row + ';\n*/\n',
              lmd_models.split('*/', 1)[0] + '*/\n',
@@ -421,6 +434,10 @@ def generate(margin, mutant=None):
          'int fse_in_flush_next(fse_in_stream *s, const uint8_t **pbuf, const uint8_t *buf_start, uint64_t *next)',
          'int c(fse_in_stream *s, const uint8_t **pbuf, const uint8_t *buf_start, uint64_t *next);',
          'return cbmc_flush_next_literals(in, buf, start, next);'),
+        ('store4', LIT.MODELS, 'proof_store4',
+         'void store4(void *ptr, uint32_t data)',
+         'void c(uint8_t *ptr, uint32_t data);',
+         'cbmc_store4(p, w);'),
         ('flush64_unchecked', LIT.MODELS, 'proof_fse_flush_unchecked',
          'void fse_in_flush64_unchecked(fse_in_stream64 *s, const uint8_t **pbuf)',
          'void c(fse_in_stream *s, const uint8_t **pbuf);',
@@ -460,9 +477,66 @@ def generate(margin, mutant=None):
                  'const lzfse_compressed_block_header_v1 *header1, lzfse_compressed_block_decoder_state *bs) {\n'
                  '  return frama_lzfse_decode_literals(s, header1, bs);\n}\n')
     functions.append('bridge_literal_step')
-    # The Frama-C literal proof's table predicate is the CBMC one.
-    parts.append('/*@ lemma literal_tables_agree: \\forall int32_t *t;\n'
-                 '      cbmc_literal_table_ok(t) <==> frama_literal_table_valid(t);\n*/\n')
+    # The Frama-C literal proof's table predicate is the CBMC one: rows agree
+    # by a lemma, and a loop applies it to each row read as an int32_t. A
+    # separate program, so the shift axioms and LMD lemmas stay out of context.
+    frama_row = re.search(r'0<=k<1024 ==>(.*);\n$', lit_pred, re.S).group(1).replace('t[k]', 'e')
+    agree = ('#include <stdint.h>\n' + MASK_RANGE + '/*@ ' + lit_pred.replace('literal_table_valid', 'frama_literal_table_valid') + '*/\n'
+             '/*@ predicate cbmc_literal_row_ok(int32_t e) = ' + literal_row + ';\n*/\n'
+             '/*@ predicate cbmc_literal_table_ok(int32_t *t) = ' + literal_table + ';\n*/\n'
+             '/*@ predicate frama_literal_row_valid(int32_t e) =' + frama_row + ';\n'
+                 '    lemma literal_rows_agree: \\forall int32_t e;\n'
+                 '      cbmc_literal_row_ok(e) <==> frama_literal_row_valid(e);\n*/\n'
+                 '/*@ requires \\valid_read(t + (0 .. 1023));\n    assigns \\nothing;\n'
+                 '    ensures cbmc_literal_table_ok(t) <==> frama_literal_table_valid(t);\n*/\n'
+                 'void bridge_literal_tables_agree(int32_t *t) {\n'
+                 '  /*@ loop invariant 0 <= i <= 1024;\n'
+                 '      loop invariant \\forall integer j; 0 <= j < i ==>\n'
+                 '        (cbmc_literal_row_ok(t[j]) <==> frama_literal_row_valid(t[j]));\n'
+                 '      loop assigns i;\n      loop variant 1024 - i;\n  */\n'
+                 '  for (int i = 0; i < 1024; i++) {\n'
+                 '    //@ assert cbmc_literal_row_ok(t[i]) <==> frama_literal_row_valid(t[i]);\n'
+                 '  }\n}\n')
+    return ''.join(parts), functions, agree
+
+
+# The 32-bit literal proof (lzfse_literals_native32.py) runs on these models.
+BUILD32 = ('-U__x86_64__', '-U_M_AMD64', '-U__aarch64__', '-U__arm64__', '-U_M_ARM64')
+
+
+def generate32():
+    pre = preprocess(64, BUILD32)
+    internal = (CSRC / 'lzfse_internal.h').read_text()
+    fse = (CSRC / 'lzfse_fse.h').read_text()
+    preds = N32.MODELS.split('*/', 1)[0] + '*/\n'
+    lit_pred = re.search(r'predicate literal_table_valid\(int32_t \*t\)=.*?;\n', preds, re.S).group(0)
+    assert lit_pred in LIT.MODELS, 'literal_tables_agree covers the 64-bit predicate text only'
+    parts = ['#define LZFSE_DECODE_COPY_MARGIN 64\n#include <stdint.h>\n#include <stddef.h>\n'
+             '#include <limits.h>\n', N32.native_types(internal, fse), MASK_RANGE, SHIFTS,
+             preds.replace(lit_pred, ''),
+             '/*@ predicate cbmc_literal_row_ok(int32_t e) = ' + probe(pre, 'PROBE_LITERAL_ROW') + ';\n*/\n',
+             '/*@ predicate cbmc_literal_table_ok(int32_t *t) = ' + probe(pre, 'PROBE_LITERAL_TABLE') + ';\n*/\n']
+    functions = []
+    callee = [
+        ('init32', 'proof_fse_init',
+         'int fse_in_checked_init32(fse_in_stream32 *s, fse_bit_count n, const uint8_t **pbuf, const uint8_t *buf_start)',
+         'int c(fse_in_stream *s, fse_bit_count n, const uint8_t **pbuf, const uint8_t *buf_start);',
+         'return cbmc_init32(in, bits, buf, start);'),
+        ('flush32', 'proof_fse_flush32',
+         'int fse_in_checked_flush32(fse_in_stream32 *s, const uint8_t **pbuf, const uint8_t *buf_start)',
+         'int c(fse_in_stream *s, const uint8_t **pbuf, const uint8_t *buf_start);',
+         'return cbmc_flush32(in, buf, start);'),
+        ('decode_u32_32', 'proof_fse_decode',
+         'uint8_t fse_decode_u32(uint32_t *__restrict pstate, const int32_t *__restrict decoder_table, fse_in_stream *__restrict in)',
+         'uint8_t c(uint32_t *pstate, const int32_t *decoder_table, fse_in_stream *in);',
+         'return cbmc_decode_u32_32(state, table, in);'),
+    ]
+    for name, model_name, signature, inner_decl, call in callee:
+        acsl, decl = model_contract(N32.MODELS, model_name)
+        acsl = acsl.replace('literal_table_valid', 'cbmc_literal_table_ok')
+        functions.append('bridge_' + name)
+        parts.append(lemma('bridge_' + name, acsl, decl, 'cbmc_' + name,
+                           contract(pre, signature, True), inner_decl, call))
     return ''.join(parts), functions
 
 
@@ -476,7 +550,7 @@ def main():
     parser.add_argument('--mutants', action='store_true')
     args = parser.parse_args()
     margin = 64 if args.arm else 32
-    generated, functions = generate(margin)
+    generated, functions, agree = generate(margin)
     if args.print:
         print(generated)
         return
@@ -486,13 +560,23 @@ def main():
     output.mkdir(parents=True, exist_ok=True)
     verify('contract_bridge_' + str(margin), generated, output, functions, 100, split=True,
            include_dirs=['crates/crushlzfse/csrc'], timeout=args.timeout,
-           allowed_warnings=(POINTER_FROM_WARNINGS,), parallelism=2)
+           allowed_warnings=(POINTER_FROM_WARNINGS,), parallelism=2,
+           harness_functions=functions, extra_args=BITRANGE)
+    verify('literal_tables_agree', agree, output, ['bridge_literal_tables_agree'], 100,
+           timeout=args.timeout, harness_functions=['bridge_literal_tables_agree'],
+           extra_args=BITRANGE)
+    native32, names32 = generate32()
+    verify('contract_bridge_native32', native32, output, names32, 20, split=True,
+           include_dirs=['crates/crushlzfse/csrc'], timeout=args.timeout,
+           allowed_warnings=(POINTER_FROM_WARNINGS,), parallelism=2,
+           harness_functions=names32, extra_args=BITRANGE)
     if args.mutants:
         for name in MUTANTS:
-            mutated, functions = generate(margin, name)
+            mutated, functions, _ = generate(margin, name)
             verify(name, mutated, output, functions, 100, expected=False, split=True,
                    include_dirs=['crates/crushlzfse/csrc'], timeout=30,
-                   allowed_warnings=(POINTER_FROM_WARNINGS,), parallelism=2)
+                   allowed_warnings=(POINTER_FROM_WARNINGS,), parallelism=2,
+                   harness_functions=functions, extra_args=BITRANGE)
 
 
 if __name__ == '__main__':

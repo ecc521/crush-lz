@@ -19,6 +19,7 @@ def generate(source, mutant=None):
       loop invariant s == 0 ==> best == 2147483647;
       loop invariant (s > 0 && (\forall integer i; 0 <= i < cnt ==> 0 <= p->slots[end_pos * p->k_cap + i].cost <= 1000000))
                      ==> 0 <= best <= 1000000;
+      loop invariant (\forall integer i; 0 <= i < s ==> best <= s_end[i].cost);
       loop invariant (\forall integer i; 0 <= i < s ==> best <= p->slots[end_pos * p->k_cap + i].cost);
       loop assigns s, best;
       loop variant cnt - s;
@@ -89,7 +90,7 @@ def main():
     source = (root / 'crates/crushlzfse/csrc/lzvn_encode_base.c').read_text()
     output = root / 'harness/build/proofs-frama-lzvn-pareto-total-cost'
     output.mkdir(parents=True, exist_ok=True)
-    verify('lzvn_pareto_total_cost', generate(source), output, ['lzvn_pareto_total_cost'], 10, split=True)
+    verify('lzvn_pareto_total_cost', generate(source), output, ['lzvn_pareto_total_cost'], 10, split=True, timeout=120)
 
     if args.mutants:
         verify('lzvn_pareto_total_cost_early_stop',

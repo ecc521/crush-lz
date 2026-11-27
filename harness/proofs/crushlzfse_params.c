@@ -80,6 +80,11 @@ void harness(void)
     __CPROVER_assert(crushlzfse_scratch_size(NULL) == 0,
                      "null params scratch size is 0");
 
+    /* Any params, valid or not: sizing clamps rather than rejects. */
+    crushlzfse_encode_params any = nondet_params();
+    __CPROVER_assert(crushlzfse_scratch_size(&any) >= sizeof(lzfse_encoder_state),
+                     "any params scratch size covers state header");
+
     /* 2. Parameter validation domain */
     crushlzfse_encode_params p = nondet_params();
     int actual_valid = 0;

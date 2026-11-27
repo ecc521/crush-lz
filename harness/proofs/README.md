@@ -33,6 +33,11 @@ Allow up to 4 GiB per active proof job; some targets need 16 to 48 GiB
 within each job. Set `PROOF_PARALLEL_REACH=1` only when memory permits both
 at once. Every CBMC run is capped at `PROOF_TIMEOUT` minutes (default 60).
 
+Passing results are cached in `harness/build/proof-cache`, keyed by the
+instrumented GOTO programs, CBMC version and flags, the runner's gate code
+and the target's coverage allowlist entries, so a rerun only solves proofs
+whose input changed. `PROOF_CACHE=off` disables it.
+
 You need CBMC 6 or later. The Ubuntu 24.04 package (5.95) is too old: it
 rejects loop contracts on `do`/`while` loops. CI pins CBMC 6.11.0.
 
@@ -48,7 +53,7 @@ The CBMC image runs `make -C harness proofs` with the checkout mounted at
 `/work`. It sets `PROOF_JOBS=16`; lower it to fit the container's memory:
 
 ```bash
-docker run --rm --memory 8g -v "$PWD:/work" -e PROOF_JOBS=2 crushlz-proofs:6.11.0
+docker run --rm --memory 8g --memory-swap 8g -v "$PWD:/work" -e PROOF_JOBS=2 crushlz-proofs:6.11.0
 docker run --rm -v "$PWD:/work" -w /work --entrypoint sh \
   crushlz-proofs:6.11.0 harness/proofs/run.sh lzfse_lmd_resume
 ```
@@ -71,6 +76,11 @@ python3 harness/proofs/replay.py run --budget 56
 python3 harness/proofs/replay.py collect --out harness/proofs/results-DATE.json
 ```
 
+A CBMC target counts as `pass` only when its main verification,
+reachability goals, branch-coverage gate and `run.sh` exit status all pass;
+otherwise it is `fail` and `failed_gates` names the gates that did not.
+`replay.py self-test` (run by `make proof-gates`) checks that rule.
+
 `inventory.py` reads that file to report which contracts are enforced on the
 current tree.
 
@@ -84,7 +94,7 @@ Memory safety and termination, under the assumptions in
 |---|---|---|
 | LZ4 | Our decoder: `crushlz4_decode_buffer` for every input, end to end | Our framing wrapper, allocation and queries. The upstream LZ4 compressor is trusted. |
 | LZVN | The shipping computed-goto decoder body, re-entry, and the public buffer API | Greedy, fast and optimal strategies, emitters, scratch carving and the public API, composed end to end |
-| LZFSE | Frame loop, literal and L/M/D loops, FSE bitstream and table builders, declared-length parser and buffer APIs, composed end to end | Fast, lazy and optimal strategies, backend, chained encoding, parameters, scratch and the public API, composed end to end |
+| LZFSE | Frame loop, literal and L/M/D loops, FSE bitstream and table builders, declared-length parser and buffer APIs, composed end to end | Parameters, scratch sizing, the raw block, `push_lmd`, the FSE symbol maps and encoder step at shipping table sizes, and the public and chained API over every level and params value against an `encode_block` contract whose enforcement has not completed within 40 GB. **The FSE back end (`lzfse_encode_matches`) and the optimal DP are not proved, and the strategy loops are proved only against unenforced callee stubs, so whole-encoder memory safety is not proved** (see COVERAGE.md). |
 | LZBITMAP | The full decoder on the portable, NEON and SSE branches | Framing, chunk and buffer APIs for a modelled chunk builder; shared metadata, selector and literal writers; the fast and row match indexes and the fast search helpers; many strategy components. **The search loops and builders are not composed, so whole-encoder memory safety is not proved.** |
 | LZMESH | Not covered | Not covered |
 
@@ -241,6 +251,16 @@ A proof is only as good as these assumptions. Check them when reviewing.
   appear in a completed result; a partial log or timeout is not a pass.
   Outcome witnesses do not prove that every internal branch is reachable or
   rule out every overconstraint in a harness.
+- **Branch coverage guards against overconstrained harnesses.** After the
+  goals, `run.sh` runs `cbmc --cover branch` on the proof's own instrumented
+  program, so every branch of the code under proof (codec files under
+  `crates/*/csrc`, replaced callees excluded) must be reachable under the
+  same assumptions. Branches DFCC adds are filtered mechanically (see
+  `coverage()`); a loop-contract branch is checked in its single arbitrary
+  iteration. An uncovered branch fails the proof unless
+  `coverage/allowlist` lists it with a reason. Results go to
+  `PROOF.coverage.txt`; `PROOF_COVERAGE=0` skips the gate locally. Under
+  `--unwind`, a branch reachable only past the bound reports as uncovered.
 - **The C source, not the binary.** CBMC checks C semantics on an LP64
   little-endian target. It trusts the compiler, and it ignores
   `CLZ4_NOVEC` and `__builtin_expect`, which affect only code generation.
@@ -249,11 +269,10 @@ A proof is only as good as these assumptions. Check them when reviewing.
 - **Plain `char` signedness.** The CBMC image is linux/arm64, where
   goto-cc treats plain `char` as unsigned. The shipping targets use signed
   `char`, so `run.sh` passes `-fsigned-char` to every target.
-- **Reduced configurations are not evidence.** The CBMC targets
-  `lzfse_decode_literals` and `lzfse_decode_lmd` check the reduced
-  `LZFSE_PROOF` configuration, and `emit` and `emit_literal` check
-  `LZVN_FAST_COPY`. They are not counted; Frama-C proofs cover the shipping
-  bodies.
+- **Reduced configurations are not evidence.** The CBMC target
+  `lzvn_decode` checks the portable switch decoder, which ships only
+  without labels-as-values (`LEGACY_TARGETS` in `inventory.py`). It is not
+  counted; a Frama-C proof covers the shipping body.
 - **The `lzfse_decode` dispatcher target caps the frame loop at four
   iterations.** The capped path is pruned, so every status witness comes
   from a real return. `lzfse_decode_frame` proves the unbounded loop.
@@ -332,5 +351,6 @@ depends on the mutated check but is weaker evidence than a counterexample.
 4. Add mutants.
 
 For a body CBMC cannot handle, write a script in `frama/` on top of
-`wp_common.py` instead. `replay.py` runs every script in that directory.
-Give it a minimum goal count and unsafe variants for `--mutants`.
+`wp_common.py` instead, and list it in `frama/registry.py` (`PROOFS`, or
+`IN_PROGRESS` until it passes). `replay.py` runs the scripts listed there
+and refuses an unlisted file. Give it unsafe variants for `--mutants`.
