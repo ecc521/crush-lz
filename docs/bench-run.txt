@@ -1,97 +1,97 @@
 blocks: 8000   block size: 65536   files: 500
 
-Measured 2026-11-08 with --sequential on Apple M5 Max Super cores
-(4.39-4.46 GHz), one engine per corpus pass, in eleven separate runs.
-80 levels and Apple's five encoders. The LZMESH rows were re-measured
-2026-11-22 the same way, in two runs (Apple's own LZMESH encode read 373
-vs 383 MB/s).
+Measured 2026-11-27 with --sequential on Apple M5 Max Super cores
+(4.2-4.4 GHz), one engine group per corpus pass under benchmark-guard on an
+idle machine. 80 levels and Apple's five encoders. LZFSE, LZVN and LZBITMAP
+saved% reproduced the 2026-11-08 encoders exactly after the proof changes.
 
 Only per-engine rows are retained; selection-pool results from separate runs
 are not comparable. harness/tools/readme_table.py consumes the rows below.
 
+
 ENGINE             ENCODER       RATIO   SAVED%    ENC B/s DEC B/s(ours) DEC B/s(apple)  REFUSED  FAILED
-crushlz4:-5        ours         1.2909   22.53%      4878M       19.15G       24.92G        0       0
-crushlz4:-4        ours         1.4614   31.57%      3382M       14.17G       18.88G        0       0
-crushlz4:-3        ours         1.6775   40.39%      2399M       10.86G       14.61G        0       0
-crushlz4:-2        ours         1.8911   47.12%      1845M        8678M       11.77G        0       0
-crushlz4:-1        ours         2.1874   54.28%      1331M        6903M        8820M        0       0
-crushlz4:0         ours         2.4112   58.53%      1144M        6281M        7382M        0       0
-crushlz4:1         ours         2.6108   61.70%     473.8M        6891M        8140M        0       0
-crushlz4:2         ours         2.7805   64.04%     254.4M        7411M        8763M        0       0
-crushlz4:3         ours         2.8094   64.41%     226.2M        7506M        8843M        0       0
-crushlz4:4         ours         2.8272   64.63%     201.9M        7675M        9004M        0       0
-crushlz4:5         ours         2.8375   64.76%     177.7M        7753M        9080M        0       0
-crushlz4:6         ours         2.8434   64.83%     154.6M        7768M        9068M        0       0
-crushlz4:7         ours         2.8485   64.89%     114.7M        7887M        9122M        0       0
-crushlz4:8         ours         2.8525   64.94%     62.11M        7702M        8973M        0       0
-crushlz4:9         ours         2.8609   65.05%     33.81M        7750M        8999M        0       0
-crushlz4:10        ours         2.8629   65.07%     28.74M        7646M        8788M        0       0
-apple-lz4          APPLE        2.3703   57.81%      1257M        6419M        7621M        0       0
-lzbitmap:-5        ours         2.5137   60.22%     833.8M        7505M        5797M        0       0
-lzbitmap:-4        ours         2.7644   63.83%     807.6M        8012M        6263M        0       0
-lzbitmap:-3        ours         2.8422   64.82%     667.1M        7889M        6168M        0       0
-lzbitmap:-2        ours         2.9039   65.56%     614.1M        8115M        6397M        0       0
-lzbitmap:-1        ours         2.9831   66.48%     526.7M        8067M        6374M        0       0
-lzbitmap:0         ours         2.9971   66.63%     488.1M        7896M        6270M        0       0
-lzbitmap:1         ours         3.0160   66.84%     410.3M        7967M        6328M        0       0
-lzbitmap:2         ours         3.0509   67.22%     347.7M        8168M        6411M        0       0
-lzbitmap:3         ours         3.0824   67.56%     268.2M        7998M        6340M        0       0
-lzbitmap:4         ours         3.1068   67.81%     195.9M        7827M        6349M        0       0
-lzbitmap:5         ours         3.1175   67.92%     154.8M        7847M        6349M        0       0
-lzbitmap:6         ours         3.1242   67.99%     102.6M        7852M        6344M        0       0
-lzbitmap:7         ours         3.1895   68.65%     19.93M        8204M        6465M        0       0
-lzbitmap:8         ours         3.2101   68.85%     17.61M        7727M        6324M        0       0
-lzbitmap:9         ours         3.2257   69.00%     13.56M        7849M        6409M        0       0
-apple-lzbitmap     APPLE        2.9655   66.28%       516M        8234M        6485M        0       0
-lzbitmap:10        ours         3.2453   69.19%       7.6M        7791M        6451M        0       0
-lzbitmap:11        ours         3.2528   69.26%     4.735M        7831M        6498M        0       0
-lzbitmap:12        ours         3.2565   69.29%     2.824M        7774M        6504M        0       0
-lzmesh:-2          ours         3.2452   69.19%     273.9M        2476M        3095M        0       0
-lzmesh:-1          ours         3.6298   72.45%     218.2M        2327M        2948M        0       0
-lzmesh:0           ours         3.6854   72.87%     200.5M        2467M        3117M        0       0
-lzmesh:1           ours         3.7374   73.24%     159.2M        2436M        3098M        0       0
-lzmesh:2           ours         3.7579   73.39%     146.4M        2471M        3149M        0       0
-lzmesh:3           ours         3.7735   73.50%       125M        2484M        3165M        0       0
-lzmesh:4           ours         3.7897   73.61%     94.44M        2518M        3193M        0       0
-lzmesh:5           ours         3.7977   73.67%     77.87M        2517M        3208M        0       0
-lzmesh:6           ours         3.8622   74.11%     17.82M        2530M        3198M        0       0
-lzmesh:7           ours         3.8786   74.22%     15.26M        2529M        3196M        0       0
-lzmesh:8           ours         3.9045   74.39%     10.35M        2539M        3237M        0       0
-lzmesh:9           ours         3.9120   74.44%     7.891M        2535M        3232M        0       0
-lzmesh:10          ours         3.9135   74.45%     7.177M        2541M        3239M        0       0
-apple-lzmesh       APPLE        3.6609   72.68%     372.9M        2131M        2697M        0       0
-crushlzfse:-5      ours         2.8966   65.48%      1075M        2917M        2391M        0       0
-crushlzfse:-4      ours         3.0565   67.28%     962.6M        2949M        2455M        0       0
-crushlzfse:-3      ours         3.1801   68.55%     857.9M        2912M        2469M        0       0
-crushlzfse:-2      ours         3.2714   69.43%     710.6M        3036M        2533M        0       0
-crushlzfse:-1      ours         3.3573   70.21%     505.8M        2968M        2524M        0       0
-crushlzfse:0       ours         3.3944   70.54%     334.6M        2896M        2501M        0       0
-crushlzfse:1       ours         3.4635   71.13%     266.4M        3018M        2583M        0       0
-crushlzfse:2       ours         3.4978   71.41%     229.9M        3074M        2619M        0       0
-crushlzfse:3       ours         3.5200   71.59%       189M        3142M        2663M        0       0
-crushlzfse:4       ours         3.5354   71.72%     152.8M        3172M        2682M        0       0
-crushlzfse:5       ours         3.5449   71.79%     126.3M        3134M        2647M        0       0
-crushlzfse:6       ours         3.6172   72.35%     28.53M        2718M        2412M        0       0
-apple-lzfse        APPLE        3.3993   70.58%       200M        3068M        2611M        0       0
-crushlzfse:7       ours         3.6887   72.89%     20.81M        2878M        2529M        0       0
-crushlzfse:8       ours         3.7346   73.22%     13.54M        2825M        2470M        0       0
-crushlzfse:9       ours         3.7815   73.56%     9.131M        2804M        2447M        0       0
-crushlzfse:10      ours         3.8015   73.69%     6.791M        2754M        2406M        0       0
-crushlzfse:11      ours         3.8098   73.75%     3.779M        2733M        2408M        0       0
-crushlzvn:-5       ours         2.4190   58.66%      1359M        3482M        3545M        0       0
-crushlzvn:-4       ours         2.6410   62.14%     995.3M        2411M        2411M        0       0
-crushlzvn:-3       ours         2.7118   63.12%     752.7M        2501M        2501M        0       0
-crushlzvn:-2       ours         2.7957   64.23%     236.7M        2163M        2171M        0       0
-crushlzvn:-1       ours         2.8988   65.50%     186.6M        2212M        2223M        0       0
-crushlzvn:0        ours         2.9679   66.31%       148M        2234M        2248M        0       0
-crushlzvn:1        ours         3.0103   66.78%     109.9M        2246M        2248M        0       0
-crushlzvn:2        ours         3.0438   67.15%     89.72M        2280M        2289M        0       0
-crushlzvn:3        ours         3.0650   67.37%     74.04M        2319M        2324M        0       0
-crushlzvn:4        ours         3.0778   67.51%     60.13M        2303M        2318M        0       0
-crushlzvn:5        ours         3.0778   67.51%     60.24M        2307M        2322M        0       0
-crushlzvn:6        ours         3.0778   67.51%     60.02M        2295M        2312M        0       0
-crushlzvn:7        ours         3.0778   67.51%     60.59M        2305M        2334M        0       0
-apple-lzvn         APPLE        2.9691   66.32%     137.5M        2215M        2244M        0       0
-crushlzvn:8        ours         3.1464   68.22%     14.06M        2380M        2410M        0       0
-crushlzvn:9        ours         3.1840   68.59%     10.12M        2383M        2407M        0       0
-crushlzvn:10       ours         3.1960   68.71%     7.607M        2398M        2428M        0       0
+crushlz4:-5        ours         1.2909   22.53%      4823M        18.8G       24.54G        0       0
+crushlz4:-4        ours         1.4614   31.57%      3331M       13.88G        18.7G        0       0
+crushlz4:-3        ours         1.6775   40.39%      2326M       10.48G       14.28G        0       0
+crushlz4:-2        ours         1.8911   47.12%      1773M        8342M        11.4G        0       0
+crushlz4:-1        ours         2.1874   54.28%      1299M        6749M        8710M        0       0
+crushlz4:0         ours         2.4112   58.53%      1089M        6016M        7134M        0       0
+crushlz4:1         ours         2.6108   61.70%     459.3M        6621M        7874M        0       0
+crushlz4:2         ours         2.7805   64.04%     250.2M        7284M        8625M        0       0
+crushlz4:3         ours         2.8094   64.41%     223.4M        7424M        8756M        0       0
+crushlz4:4         ours         2.8272   64.63%     196.6M        7460M        8786M        0       0
+crushlz4:5         ours         2.8375   64.76%       170M        7417M        8733M        0       0
+crushlz4:6         ours         2.8434   64.83%     150.3M        7496M        8814M        0       0
+crushlz4:7         ours         2.8485   64.89%     110.7M        7575M        8853M        0       0
+crushlz4:8         ours         2.8525   64.94%     61.24M        7552M        8794M        0       0
+crushlz4:9         ours         2.8609   65.05%     33.22M        7608M        8835M        0       0
+crushlz4:10        ours         2.8629   65.07%     28.27M        7524M        8690M        0       0
+apple-lz4          APPLE        2.3703   57.81%      1209M        6282M        7519M        0       0
+lzbitmap:-5        ours         2.5137   60.22%     835.1M        7454M        5729M        0       0
+lzbitmap:-4        ours         2.7644   63.83%     795.1M        7881M        6126M        0       0
+lzbitmap:-3        ours         2.8422   64.82%     666.3M        7866M        6155M        0       0
+lzbitmap:-2        ours         2.9039   65.56%     601.9M        8048M        6285M        0       0
+lzbitmap:-1        ours         2.9831   66.48%     502.9M        7877M        6209M        0       0
+lzbitmap:0         ours         2.9971   66.63%     459.2M        7717M        6086M        0       0
+lzbitmap:1         ours         3.0160   66.84%     401.9M        7933M        6241M        0       0
+lzbitmap:2         ours         3.0509   67.22%     335.5M        8017M        6236M        0       0
+lzbitmap:3         ours         3.0824   67.56%     260.8M        7928M        6223M        0       0
+lzbitmap:4         ours         3.1068   67.81%     192.9M        7851M        6270M        0       0
+lzbitmap:5         ours         3.1175   67.92%     152.3M        7850M        6270M        0       0
+lzbitmap:6         ours         3.1242   67.99%     101.1M        7831M        6256M        0       0
+lzbitmap:7         ours         3.1895   68.65%     19.38M        8068M        6322M        0       0
+lzbitmap:8         ours         3.2101   68.85%     17.17M        7610M        6240M        0       0
+lzbitmap:9         ours         3.2257   69.00%     13.09M        7655M        6279M        0       0
+apple-lzbitmap     APPLE        2.9655   66.28%     513.5M        8226M        6439M        0       0
+lzbitmap:10        ours         3.2453   69.19%     7.255M        7520M        6249M        0       0
+lzbitmap:11        ours         3.2528   69.26%     4.666M        7701M        6381M        0       0
+lzbitmap:12        ours         3.2565   69.29%      2.75M        7573M        6309M        0       0
+lzmesh:-2          ours         3.2452   69.19%     273.2M        2456M        3077M        0       0
+lzmesh:-1          ours         3.6298   72.45%     217.1M        2293M        2937M        0       0
+lzmesh:0           ours         3.6854   72.87%     200.7M        2456M        3106M        0       0
+lzmesh:1           ours         3.7374   73.24%     159.2M        2426M        3093M        0       0
+lzmesh:2           ours         3.7579   73.39%     144.6M        2448M        3125M        0       0
+lzmesh:3           ours         3.7735   73.50%     123.3M        2484M        3166M        0       0
+lzmesh:4           ours         3.7897   73.61%      94.5M        2503M        3184M        0       0
+lzmesh:5           ours         3.7977   73.67%     78.15M        2514M        3196M        0       0
+lzmesh:6           ours         3.8622   74.11%     17.86M        2526M        3198M        0       0
+lzmesh:7           ours         3.8786   74.22%     15.42M        2549M        3218M        0       0
+lzmesh:8           ours         3.9045   74.39%     10.24M        2536M        3231M        0       0
+lzmesh:9           ours         3.9120   74.44%     7.842M        2539M        3237M        0       0
+lzmesh:10          ours         3.9135   74.45%     7.172M        2549M        3252M        0       0
+apple-lzmesh       APPLE        3.6609   72.68%     370.4M        2100M        2661M        0       0
+crushlzfse:-5      ours         2.8966   65.48%      1057M        2865M        2345M        0       0
+crushlzfse:-4      ours         3.0565   67.28%     944.3M        2888M        2406M        0       0
+crushlzfse:-3      ours         3.1801   68.55%     845.9M        2875M        2438M        0       0
+crushlzfse:-2      ours         3.2714   69.43%       701M        2986M        2506M        0       0
+crushlzfse:-1      ours         3.3573   70.21%     501.9M        2930M        2496M        0       0
+crushlzfse:0       ours         3.3944   70.54%     329.6M        2835M        2457M        0       0
+crushlzfse:1       ours         3.4635   71.13%     262.4M        2961M        2543M        0       0
+crushlzfse:2       ours         3.4978   71.41%     225.8M        3020M        2577M        0       0
+crushlzfse:3       ours         3.5200   71.59%       185M        3086M        2621M        0       0
+crushlzfse:4       ours         3.5354   71.72%     149.4M        3096M        2630M        0       0
+crushlzfse:5       ours         3.5449   71.79%     126.5M        3122M        2641M        0       0
+crushlzfse:6       ours         3.6172   72.35%     28.78M        2701M        2404M        0       0
+apple-lzfse        APPLE        3.3993   70.58%     197.5M        3022M        2574M        0       0
+crushlzfse:7       ours         3.6887   72.89%     20.28M        2806M        2468M        0       0
+crushlzfse:8       ours         3.7346   73.22%     13.21M        2752M        2417M        0       0
+crushlzfse:9       ours         3.7815   73.56%     8.982M        2756M        2414M        0       0
+crushlzfse:10      ours         3.8015   73.69%     6.741M        2728M        2400M        0       0
+crushlzfse:11      ours         3.8098   73.75%     3.745M        2715M        2385M        0       0
+crushlzvn:-5       ours         2.4190   58.66%      1315M        3434M        3485M        0       0
+crushlzvn:-4       ours         2.6410   62.14%     984.3M        2379M        2366M        0       0
+crushlzvn:-3       ours         2.7118   63.12%       745M        2443M        2438M        0       0
+crushlzvn:-2       ours         2.7957   64.23%     231.1M        2129M        2105M        0       0
+crushlzvn:-1       ours         2.8988   65.50%     183.4M        2180M        2167M        0       0
+crushlzvn:0        ours         2.9679   66.31%     145.9M        2212M        2197M        0       0
+crushlzvn:1        ours         3.0103   66.78%     110.3M        2235M        2217M        0       0
+crushlzvn:2        ours         3.0438   67.15%     89.26M        2265M        2255M        0       0
+crushlzvn:3        ours         3.0650   67.37%     72.48M        2280M        2270M        0       0
+crushlzvn:4        ours         3.0778   67.51%     59.66M        2295M        2285M        0       0
+crushlzvn:5        ours         3.0778   67.51%     59.87M        2301M        2292M        0       0
+crushlzvn:6        ours         3.0778   67.51%     59.94M        2302M        2295M        0       0
+crushlzvn:7        ours         3.0778   67.51%     59.98M        2310M        2298M        0       0
+apple-lzvn         APPLE        2.9691   66.32%     136.1M        2213M        2202M        0       0
+crushlzvn:8        ours         3.1464   68.22%     14.01M        2403M        2381M        0       0
+crushlzvn:9        ours         3.1840   68.59%      9.97M        2394M        2364M        0       0
+crushlzvn:10       ours         3.1960   68.71%      7.59M        2424M        2386M        0       0
