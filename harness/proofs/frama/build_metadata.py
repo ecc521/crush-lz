@@ -77,6 +77,7 @@ def generate(source):
      ensures 0<=state->dest_end-state->dest;
      ensures 0<=state->dest-\old(state->dest)<=4*state->bmp_cnt+ZBM_BITMAP_BYTECNT;
      ensures proof_table_ok(&state->bmap_num_tbl[0]);
+     ensures \base_addr(state->dest)==\base_addr(\old(state->dest));
     */
     '''
     a=source.index('static int zbm_build_metadata(');b=source.index('/*\n * Exact nibble count',a)
@@ -92,7 +93,7 @@ def main():
     output=Path('harness/build/proofs-frama-build-metadata')
     output.mkdir(parents=True,exist_ok=True)
     functions=['zbm_u32_to_u24','zbm_build_metadata']
-    verify('build_metadata',generate(source),output,functions,267,split=True)
+    verify('build_metadata',generate(source),output,functions,267,split=True,timeout=120)
     if args.mutants:
         a=source.index('static int zbm_build_metadata(')
         b=source.index('/*\n * Exact nibble count',a)

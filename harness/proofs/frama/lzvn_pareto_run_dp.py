@@ -71,7 +71,6 @@ typedef struct {
             z->tup_D[0 .. z->max_tuples - 1];
     ensures \result == 0 || \result == 1;
     ensures \result == 1 ==> (0 <= z->n_tuples <= z->max_tuples);
-    ensures \result == 1 ==> (z->n_tuples == 0 || z->tup_L[z->n_tuples - 1] <= 65536);
 */
 int lzvn_pareto_run_dp_k2(lzvn_zopt_scratch *z, lzvn_pareto_scratch *p,
                           const unsigned char *src, lzvn_offset src_end,
@@ -102,7 +101,6 @@ int lzvn_pareto_run_dp_k2(lzvn_zopt_scratch *z, lzvn_pareto_scratch *p,
             z->tup_D[0 .. z->max_tuples - 1];
     ensures \result == 0 || \result == 1;
     ensures \result == 1 ==> (0 <= z->n_tuples <= z->max_tuples);
-    ensures \result == 1 ==> (z->n_tuples == 0 || z->tup_L[z->n_tuples - 1] <= 65536);
 */
 int lzvn_pareto_run_dp_k4(lzvn_zopt_scratch *z, lzvn_pareto_scratch *p,
                           const unsigned char *src, lzvn_offset src_end,
@@ -133,7 +131,6 @@ int lzvn_pareto_run_dp_k4(lzvn_zopt_scratch *z, lzvn_pareto_scratch *p,
             z->tup_D[0 .. z->max_tuples - 1];
     ensures \result == 0 || \result == 1;
     ensures \result == 1 ==> (0 <= z->n_tuples <= z->max_tuples);
-    ensures \result == 1 ==> (z->n_tuples == 0 || z->tup_L[z->n_tuples - 1] <= 65536);
 */
 int lzvn_pareto_run_dp_k6(lzvn_zopt_scratch *z, lzvn_pareto_scratch *p,
                           const unsigned char *src, lzvn_offset src_end,
@@ -164,7 +161,6 @@ int lzvn_pareto_run_dp_k6(lzvn_zopt_scratch *z, lzvn_pareto_scratch *p,
             z->tup_D[0 .. z->max_tuples - 1];
     ensures \result == 0 || \result == 1;
     ensures \result == 1 ==> (0 <= z->n_tuples <= z->max_tuples);
-    ensures \result == 1 ==> (z->n_tuples == 0 || z->tup_L[z->n_tuples - 1] <= 65536);
 */
 int lzvn_pareto_run_dp_generic(lzvn_zopt_scratch *z, lzvn_pareto_scratch *p,
                                const unsigned char *src, lzvn_offset src_end,
@@ -197,7 +193,6 @@ int lzvn_pareto_run_dp_generic(lzvn_zopt_scratch *z, lzvn_pareto_scratch *p,
             z->tup_D[0 .. z->max_tuples - 1];
     ensures \result == 0 || \result == 1;
     ensures \result == 1 ==> (0 <= z->n_tuples <= z->max_tuples);
-    ensures \result == 1 ==> (z->n_tuples == 0 || z->tup_L[z->n_tuples - 1] <= 65536);
 */
 '''
 

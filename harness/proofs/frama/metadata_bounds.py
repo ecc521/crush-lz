@@ -42,7 +42,8 @@ def main():
     output.mkdir(parents=True,exist_ok=True)
     def prove(name):
         g,functions,minimum=generate(source,name)
-        verify(name+'_bound',g,output,functions,minimum,split=True)
+        verify(name+'_bound',g,output,functions,minimum,split=True,timeout=120,**metadata_selectors.rewrites(name) if name!='period' else
+               dict(harness_functions=period_metadata.HARNESS,transformed={'zbm_write_metadata_1':period_metadata.PREFIX_REWRITE}))
     with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
         list(pool.map(prove,['period','bitmap','fused']))
 

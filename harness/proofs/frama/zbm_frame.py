@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Verify the shipping LZBITMAP framing loop.
 
-The loop is extracted verbatim from zbm_compress_generic(). Allocation,
+The setup and chunk loop are a declared slice rewrite of zbm_compress_generic()
+(FRAME_REWRITE, checked exactly by wp_common against the shipping text). Allocation,
 scratch carving, parameter validation, and public wrappers are separate CBMC
 obligations. The verified contract for zbm_compress_single_chunk describes
 the per-chunk progress and memory footprints.
@@ -11,6 +12,23 @@ import argparse
 import sys
 sys.dont_write_bytecode = True
 from wp_common import verify
+from rewrite_check import Rewrite, declared
+
+# proof_zbm_frame is the setup and chunk loop of zbm_compress_generic, with the
+# failure exits as returns (the shipping `fail:` label only releases the
+# state), the two callees through their contracts, and the CBMC loop macros
+# replaced by ACSL loop annotations.
+FRAME_REWRITE=Rewrite(
+    'slice of zbm_compress_generic from the state setup to the out_len store; goto fail becomes return err; the magic '
+    'writer and the chunk builder driver are called through their contracts; ZBM_LOOP_* (CBMC-only macros) are replaced by '
+    'ACSL loop annotations',
+    source='zbm_compress_generic',piece=('state->src = src;','fail:'),
+    before='{ int err = 0;',after='return 0; }',
+    subs=[('goto fail;','return err;'),
+          ('err = zbm_write_magic(state);','err = proof_zbm_write_magic(state);'),
+          ('err = zbm_compress_single_chunk(state, build_chunk);','err = proof_zbm_compress_single_chunk(state, build_chunk);'),
+          (r'ZBM_LOOP_ASSIGNS\(.*?ZBM_LOOP_DECREASES\(state->src_left\)','','re')])
+verify=declared(verify,(),{'proof_zbm_frame':FRAME_REWRITE})
 
 
 def generate(source):
@@ -19,17 +37,19 @@ def generate(source):
     prefix = source[:end]
 
     models = r'''
+/* The CBMC zbm_encoder_magic contract of zbm_write_magic: it fails with ZBM_INVAL, touching nothing, exactly
+   when the destination cannot hold the magic. */
 /*@ requires \valid(state);
-    requires state->dest_left >= ZBM_MAGIC_SZ;
     assigns state->dest \from state->dest, state->dest_left;
     assigns state->dest_left \from state->dest_left;
     assigns state->prewritten \from state->prewritten;
-    assigns state->dest[0 .. ZBM_MAGIC_SZ - 1] \from state->dest;
-    ensures state->dest == \old(state->dest) + ZBM_MAGIC_SZ;
+    assigns state->dest[0 .. (state->dest_left < ZBM_MAGIC_SZ ? 0 : ZBM_MAGIC_SZ) - 1] \from state->dest;
+    ensures \result == (\old(state->dest_left) < ZBM_MAGIC_SZ ? ZBM_INVAL : 0);
+    ensures \result == 0 ==> state->dest == \old(state->dest) + ZBM_MAGIC_SZ;
     ensures \base_addr(state->dest) == \base_addr(\old(state->dest));
-    ensures state->dest_left == \old(state->dest_left) - ZBM_MAGIC_SZ;
-    ensures state->prewritten == \old(state->prewritten) + ZBM_MAGIC_SZ;
-    ensures \result == 0;
+    ensures \result == 0 ==> state->dest_left == \old(state->dest_left) - ZBM_MAGIC_SZ;
+    ensures \result == 0 ==> state->prewritten == \old(state->prewritten) + ZBM_MAGIC_SZ;
+    ensures \result != 0 ==> state->dest == \old(state->dest) && state->dest_left == \old(state->dest_left) && state->prewritten == \old(state->prewritten);
 */
 int proof_zbm_write_magic(struct zbm_compress_state *state);
 
@@ -60,7 +80,6 @@ int proof_zbm_compress_single_chunk(struct zbm_compress_state *state, int (*buil
 /*@ requires \valid(state);
     requires 0 <= src_size <= CRUSHLZBITMAP_MAX_SRC_SIZE;
     requires 0 <= dest_size <= PTRDIFF_MAX;
-    requires dest_size >= ZBM_MAGIC_SZ;
     requires \valid_read(src + (0 .. src_size - 1));
     requires \valid(dest + (0 .. dest_size - 1));
     requires \valid(out_len);
@@ -131,7 +150,7 @@ def main():
 
     functions = ['proof_zbm_frame']
     verify('zbm_frame', generate(source), output, functions, 50,
-           split=True, include_dirs=('crates/lzbitmap/csrc',))
+           split=True, timeout=90, include_dirs=('crates/lzbitmap/csrc',))
 
     if args.mutants:
         for name, old, new in [

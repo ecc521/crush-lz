@@ -2,7 +2,25 @@
 """WP safety of fused period/bitmap writing and its exact scalar size."""
 from pathlib import Path
 import sys
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from rewrite_check import Rewrite
+import sys
 sys.dont_write_bytecode = True
+HARNESS = ('proof_build_period_prefix', 'proof_trial_destination')
+# Edits to the shipping fused writer: the period prefix-sum bookkeeping array
+# (built by a helper that assigns only it) passed to the summation as a
+# read-only proof argument, and the table and selector indexes bound to locals
+# so their member-array bounds can be asserted.
+REWRITE = Rewrite(
+    'prefix-sum bookkeeping array (proof_build_period_prefix assigns only it) passed to zbm_period_bytes_total; '
+    'table and selector indexes bound to locals',
+    subs=[('int i;', 'int i; unsigned proof_prefix[ZBM_MAX_BITMAP_COUNT + 1]; '
+           'proof_build_period_prefix(state, proof_prefix, cnt);'),
+          ('len1 = zbm_period_bytes_total(bmaps, cnt);', 'len1 = zbm_period_bytes_total(bmaps, cnt, proof_prefix);'),
+          ('unsigned num = tbl[key];', 'unsigned proof_key_index = key; unsigned num = tbl[proof_key_index];'),
+          ('nums[i] = (uint8_t)num;', 'unsigned proof_num_index = i; nums[proof_num_index] = (uint8_t)num;')])
+
+
 def generate(source):
     import re
     from period_metadata import generate as period_generate
@@ -138,7 +156,8 @@ def main():
         assert generated.count('loop invariant') == 15
         verify(name, generated, output,
                ['zbm_u32_to_u24', 'proof_build_period_prefix', 'zbm_period_bytes_total',
-                'zbm_write_metadata_12', 'proof_trial_destination'], 150, expected)
+                'zbm_write_metadata_12', 'proof_trial_destination'], 150, expected,
+               harness_functions=HARNESS, transformed={'zbm_write_metadata_12': REWRITE})
 
     cases = r'''#include <assert.h>
 #include "libzbitmap.c"

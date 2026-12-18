@@ -194,7 +194,7 @@ def cost_declaration(source):
 
 def generate(source, mutant=None):
     relax = extract(source, 'static void lzvn_pareto_relax_match(',
-                    '\n// Runs the DP over [start_pos, end_pos)')
+                    '\n// Picks the cheapest state at end_pos, walks')
     loop = '  for (int32_t m = m_lo; m <= length; m++) {'
     assert relax.count(loop) == 1
     relax = relax.replace(loop, INVARIANT.replace('front_at(p, end_pos)', FRONT_AT) + loop)

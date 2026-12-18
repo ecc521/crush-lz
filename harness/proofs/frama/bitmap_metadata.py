@@ -2,7 +2,23 @@
 """WP bitmap-metadata safety, using the verified CBMC bitmap-key contract."""
 from pathlib import Path
 import sys
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from rewrite_check import Rewrite
 sys.dont_write_bytecode = True
+HARNESS = ('proof_build_bitmap_prefix', 'proof_trial_destination')
+# Edits to the shipping writer: a read-only prefix-sum array built by a helper
+# that assigns only that array, and the table and selector indexes bound to
+# locals so that their member-array bounds can be asserted.
+REWRITE = Rewrite(
+    'prefix-sum bookkeeping array (proof_build_bitmap_prefix assigns only it); table and selector indexes bound to locals',
+    subs=[('int i;', 'int i; unsigned proof_prefix[ZBM_MAX_BITMAP_COUNT + 1];'),
+          ('zbm_build_bmap_nums(state);',
+           'zbm_build_bmap_nums(state); proof_build_bitmap_prefix(state, proof_prefix, state->bmp_cnt);'),
+          ('unsigned num = tbl[zbm_bmkey(&bmaps[i])];',
+           'unsigned proof_key = zbm_bmkey(&bmaps[i]); unsigned num = tbl[proof_key];'),
+          ('nums[i] = (uint8_t)num;', 'unsigned proof_index = i; nums[proof_index] = (uint8_t)num;')])
+
+
 def generate(source):
     from wp_common import protect_span
     import re
@@ -151,7 +167,8 @@ def main():
         assert generated.count('loop invariant') == 15
         verify(name, generated, output,
                ['zbm_build_bmap_nums', 'proof_build_bitmap_prefix', 'zbm_write_metadata_2', 'proof_trial_destination'],
-               150, expected)
+               150, expected, harness_functions=HARNESS,
+               transformed={'zbm_write_metadata_2': REWRITE})
 
     witness(output, r'''#include <assert.h>
 #include "libzbitmap.c"

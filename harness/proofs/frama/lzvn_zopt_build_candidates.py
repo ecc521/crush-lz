@@ -5,6 +5,7 @@ import argparse
 import sys
 sys.dont_write_bytecode = True
 from wp_common import verify
+import cbmc_acsl
 
 TRANSFORMED = {
     'lzvn_zopt_build_candidates':
@@ -14,7 +15,14 @@ TRANSFORMED = {
 }
 
 
-def generate(source, mutant=None):
+def proof_variant(source):
+    """The LZVN_OPTIMAL_PROOF prototype and its CBMC contract, without the
+    shipping prototype that follows #else."""
+    start = source.index('static __attribute__((noinline)) void lzvn_zopt_build_candidates(')
+    return source[start:source.index('\n#else\n', start)] + '\n{'
+
+
+def generate(source, headers, mutant=None):
     start = source.index('{\n  const int32_t cstride = z->cand_capacity;\n  const uint32_t root_bits = bt_root_bits((uint32_t)z->hash_bits, (size_t)end_pos);')
     end = source.index('\n}\n\n// ===============================================================\n// Optimal-parse DP', start)
     fn_body = source[start:end + 2]
@@ -44,12 +52,12 @@ def generate(source, mutant=None):
                                 z->cand_count + (0 .. end_pos - 1),
                                 z->cand_len + (0 .. end_pos * cstride - 1),
                                 z->cand_dist + (0 .. end_pos * cstride - 1),
-                                z->bt_son + (0 .. 2 * end_pos + 1),
+                                z->bt_son + (0 .. 2 * end_pos - 1),
                                 z->bt_head + (0 .. (1 << \at(z->hash_bits, Pre)) - 1));
       loop invariant \valid(z->cand_len + (0 .. end_pos * cstride - 1));
       loop invariant \valid(z->cand_dist + (0 .. end_pos * cstride - 1));
       loop invariant \valid(z->cand_count + (0 .. end_pos - 1));
-      loop invariant \valid(z->bt_son + (0 .. 2 * end_pos + 1));
+      loop invariant \valid(z->bt_son + (0 .. 2 * end_pos - 1));
       loop invariant \valid(z->bt_head + (0 .. (1 << \at(z->hash_bits, Pre)) - 1));
       loop invariant \valid_read(src + (0 .. src_end - 1));
       loop invariant \forall integer j; 0 <= j < i ==> z->cand_count[j] <= cstride;
@@ -59,7 +67,7 @@ def generate(source, mutant=None):
                    z->cand_len[0 .. end_pos * cstride - 1],
                    z->cand_dist[0 .. end_pos * cstride - 1],
                    z->cand_count[0 .. end_pos - 1],
-                   z->bt_son[0 .. 2 * end_pos + 1],
+                   z->bt_son[0 .. 2 * end_pos - 1],
                    z->bt_head[0 .. (1 << \at(z->hash_bits, Pre)) - 1];
       loop variant scan_end - i;
   */
@@ -81,7 +89,7 @@ def generate(source, mutant=None):
     assert call_target in fn_body
     call_replacement = r'''    /*@ assert \valid(out_len + (0 .. cstride - 1)) && \valid(out_dist + (0 .. cstride - 1)); */
     /*@ assert \separated(z, out_len + (0 .. cstride - 1), out_dist + (0 .. cstride - 1),
-                          z->bt_son + (0 .. 2 * (i + 1)), z->bt_head + (0 .. (1 << \at(z->hash_bits, Pre)) - 1)); */
+                          z->bt_son + (0 .. 2 * i + 1), z->bt_head + (0 .. (1 << \at(z->hash_bits, Pre)) - 1)); */
     /*@ assert \forall integer h; 0 <= h < (1 << root_bits) ==>
           \subset(z->bt_head + h, z->bt_head + (0 .. (1 << \at(z->hash_bits, Pre)) - 1)); */
     int n = bt_insert_find(src, i, limit, z->search_depth, LZVN_ENCODE_MAX_DISTANCE,
@@ -127,7 +135,7 @@ def generate(source, mutant=None):
     requires \object_pointer(z->cand_count);
     requires \valid(z->cand_len + (0 .. end_pos * z->cand_capacity - 1));
     requires \valid(z->cand_dist + (0 .. end_pos * z->cand_capacity - 1));
-    requires \valid(z->bt_son + (0 .. 2 * end_pos + 1));
+    requires \valid(z->bt_son + (0 .. 2 * end_pos - 1));
     requires \valid(z->bt_head + (0 .. (1 << z->hash_bits) - 1));
     requires \valid_read(src + (0 .. src_end - 1));
     requires \separated(z,
@@ -135,12 +143,12 @@ def generate(source, mutant=None):
                         z->cand_count + (0 .. end_pos - 1),
                         z->cand_len + (0 .. end_pos * z->cand_capacity - 1),
                         z->cand_dist + (0 .. end_pos * z->cand_capacity - 1),
-                        z->bt_son + (0 .. 2 * end_pos + 1),
+                        z->bt_son + (0 .. 2 * end_pos - 1),
                         z->bt_head + (0 .. (1 << z->hash_bits) - 1));
     assigns z->cand_count[0 .. end_pos - 1],
             z->cand_len[0 .. end_pos * \at(z->cand_capacity, Pre) - 1],
             z->cand_dist[0 .. end_pos * \at(z->cand_capacity, Pre) - 1],
-            z->bt_son[0 .. 2 * end_pos + 1],
+            z->bt_son[0 .. 2 * end_pos - 1],
             z->bt_head[0 .. (1 << \at(z->hash_bits, Pre)) - 1];
     ensures (\forall integer j; 0 <= j < end_pos ==> z->cand_count[j] <= z->cand_capacity);
 */
@@ -282,14 +290,14 @@ uint32_t bt_hash3(const uint8_t *p, uint32_t bits);
 
 /*@ requires limit >= min_len ==> \valid_read(src + (0 .. pos + limit + 7));
     requires 0 <= pos < 65536;
-    requires \valid(son + (0 .. 2 * (pos + 1)));
+    requires \valid(son + (0 .. 2 * pos + 1));
     requires \valid(head);
     requires \valid(len + (0 .. 63));
     requires \valid(dist + (0 .. 63));
     requires \valid(longest);
     requires \valid(longest_dist);
-    requires \separated(son + (0 .. 2 * (pos + 1)), head, len + (0 .. 63), dist + (0 .. 63), longest, longest_dist);
-    assigns son[0 .. 2 * (pos + 1)], *head, len[0 .. 63], dist[0 .. 63], *longest, *longest_dist;
+    requires \separated(son + (0 .. 2 * pos + 1), head, len + (0 .. 63), dist + (0 .. 63), longest, longest_dist);
+    assigns son[0 .. 2 * pos + 1], *head, len[0 .. 63], dist[0 .. 63], *longest, *longest_dist;
     ensures 0 <= \result <= 64;
     ensures 0 <= *longest <= 65536;
     ensures -65536 <= *longest_dist <= 65536;
@@ -300,7 +308,17 @@ int bt_insert_find(const uint8_t *src, int32_t pos, uint32_t limit,
                    int32_t *len, int32_t *dist, uint32_t *longest,
                    int32_t *longest_dist);
 '''
-    return header + body
+    macros = cbmc_acsl.define_macros(headers['lzvn_zopt.h'], [
+        'LZVN_ZOPT_BLOCK_SIZE', 'LZVN_ZOPT_MAX_STORE_LIMIT', 'LZVN_ZOPT_MIN_HASH_BITS',
+        'LZVN_ZOPT_MAX_HASH_BITS'])
+    macros.update(cbmc_acsl.define_macros(headers['lzvn_encode_base.h'], ['LZVN_ZOPT_SRC_PADDING']))
+    clauses = cbmc_acsl.function_clauses(proof_variant(source), 'lzvn_zopt_build_candidates')
+    bridge = cbmc_acsl.bridge(
+        'proof_build_candidates_cbmc_contract',
+        'void proof_build_candidates_cbmc_contract(lzvn_zopt_scratch *z, const unsigned char *src, '
+        'lzvn_offset src_end, int32_t end_pos)',
+        'lzvn_zopt_build_candidates(z, src, src_end, end_pos);', clauses, macros)
+    return header + body + bridge
 
 
 def main():
@@ -308,25 +326,28 @@ def main():
     parser.add_argument('--mutants', action='store_true')
     args = parser.parse_args()
     root = Path(__file__).resolve().parents[3]
-    source = (root / 'crates/crushlzfse/csrc/lzvn_encode_base.c').read_text()
+    csrc = root / 'crates/crushlzfse/csrc'
+    source = (csrc / 'lzvn_encode_base.c').read_text()
+    headers = {n: (csrc / n).read_text() for n in ('lzvn_encode_base.h', 'lzvn_zopt.h')}
     output = root / 'harness/build/proofs-frama-lzvn-zopt-build-candidates'
     output.mkdir(parents=True, exist_ok=True)
-    verify('lzvn_zopt_build_candidates', generate(source), output, ['lzvn_zopt_build_candidates'], 10, split=True, timeout=60,
-           transformed=TRANSFORMED)
+    verify('lzvn_zopt_build_candidates', generate(source, headers), output,
+           ['lzvn_zopt_build_candidates', 'proof_build_candidates_cbmc_contract'], 10, split=True, timeout=60,
+           transformed=TRANSFORMED, harness_functions=['proof_build_candidates_cbmc_contract'])
 
     if args.mutants:
         verify('lzvn_zopt_build_candidates_wrong_scan_end',
-               generate(source, mutant='wrong_scan_end'),
+               generate(source, headers, mutant='wrong_scan_end'),
                output, ['lzvn_zopt_build_candidates'], 10, False,
                split=False, timeout=5, parallelism=2)
 
         verify('lzvn_zopt_build_candidates_no_root_bits_bound',
-               generate(source, mutant='no_root_bits_bound'),
+               generate(source, headers, mutant='no_root_bits_bound'),
                output, ['lzvn_zopt_build_candidates'], 10, False,
                split=False, timeout=5, parallelism=2)
 
         verify('lzvn_zopt_build_candidates_oob_cand_count',
-               generate(source, mutant='oob_cand_count'),
+               generate(source, headers, mutant='oob_cand_count'),
                output, ['lzvn_zopt_build_candidates'], 10, False,
                split=False, timeout=5, parallelism=2)
 

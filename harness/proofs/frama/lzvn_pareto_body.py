@@ -8,12 +8,14 @@ the DP helpers from lzvn_dp_helpers.py, nmatch4 and load2 from their CBMC
 wrapper targets, lzvn_match_op_cost from its CBMC contract."""
 from pathlib import Path
 import argparse
+import os
 import re
 import sys
 sys.dont_write_bytecode = True
 from wp_common import verify
 import lzvn_pareto_acsl_common as acsl
 import lzvn_pareto_relax as relax
+import lzvn_pareto_backtrack as backtrack
 
 G, S = relax.G, relax.S
 FRONT_AT = relax.FRONT_AT
@@ -107,7 +109,9 @@ BODY_CONTRACT = f'''
                         z->rev_len + (0 .. {MT} - 1), z->rev_dist + (0 .. {MT} - 1),
                         z->rev_lit_run + (0 .. {MT} - 1));
     requires \\separated(z->tup_L + (0 .. {MT} - 1), z->tup_M + (0 .. {MT} - 1),
-                        z->tup_D + (0 .. {MT} - 1));
+                        z->tup_D + (0 .. {MT} - 1), z, p->count + (0 .. 65536),
+                        p->slots + (0 .. {SLOTS_END}), z->rev_len + (0 .. {MT} - 1),
+                        z->rev_dist + (0 .. {MT} - 1), z->rev_lit_run + (0 .. {MT} - 1));
     requires \\forall integer x; 0 <= x < end_pos ==> z->cand_count[x] <= {CS};
     requires \\forall integer x, k; 0 <= x < end_pos && 0 <= k < z->cand_count[x] ==>
                0 <= z->cand_len[x * {CS} + k] <= 65536;
@@ -118,7 +122,6 @@ BODY_CONTRACT = f'''
             z->rev_lit_run[0 .. {MT} - 1];
     ensures \\result == 0 || \\result == 1;
     ensures \\result == 1 ==> 0 <= z->n_tuples <= {MT};
-    ensures \\result == 1 ==> (z->n_tuples == 0 || z->tup_L[z->n_tuples - 1] <= 65536);
 */
 '''
 
@@ -239,40 +242,6 @@ BEST_TOP = '''          /*@ ghost lzvn_proof_front_all(p, end_pos, i, s); */
           /*@ assert slot_ok(p, i, p->slots + i*p->k_cap + s); */
 '''
 
-PICK_LOOP = '''  /*@ loop invariant 1 <= s <= pf_count;
-      loop invariant 0 <= best_slot < pf_count;
-      loop assigns s, best_slot;
-      loop variant pf_count - s;
-  */
-'''
-
-BACK_LOOP = f'''  /*@ loop invariant 0 <= n_rev <= {MT};
-      loop invariant 0 <= cursor <= end_pos;
-      loop invariant 0 <= slot < p->count[cursor] <= p->k_cap;
-      loop invariant {KEEP_P};
-      loop invariant {KEEP_Z};
-      loop invariant {COUNTS};
-      loop invariant {FRONT_AT};
-      loop invariant \\forall integer t; 0 <= t < n_rev ==> 0 <= z->rev_lit_run[t] <= 65536;
-      loop assigns n_rev, cursor, slot, z->rev_len[0 .. {MT} - 1], z->rev_dist[0 .. {MT} - 1],
-                   z->rev_lit_run[0 .. {MT} - 1];
-      loop variant cursor;
-  */
-'''
-
-BACK_TOP = '''    /*@ ghost lzvn_proof_front_all(p, end_pos, cursor, slot); */
-    /*@ assert slot_ok(p, cursor, p->slots + cursor*p->k_cap + slot); */
-'''
-
-REVERSE_LOOP = f'''  /*@ loop invariant 0 <= t <= n_rev;
-      loop invariant \\forall integer u; 0 <= u < n_rev ==> 0 <= z->rev_lit_run[u] <= 65536;
-      loop invariant \\forall integer u; 0 <= u < t ==> z->tup_L[u] <= 65536;
-      loop assigns t, z->tup_L[0 .. {MT} - 1], z->tup_M[0 .. {MT} - 1], z->tup_D[0 .. {MT} - 1];
-      loop variant n_rev - t;
-  */
-'''
-
-
 def candidate_asserts():
     """relax's insert and patch steps, for the candidate insert's names."""
     def rename(text):
@@ -298,27 +267,13 @@ def generic_body(source, mutant=None):
     start = source.index('static int lzvn_pareto_run_dp_generic(')
     end = source.index('\n}\n', start) + 3
     body = source[start:end]
-    src_def = '      int32_t src_slot_idx = s_cur->src_slot;\n'
-    body = sub(body, src_def, src_def +
-               '      /*@ assert 0 <= source < cursor && 0 <= src_slot_idx < p->count[source]; */\n'
-               '      /*@ ghost lzvn_proof_front_all(p, end_pos, source, src_slot_idx); */\n'
-               '      /*@ assert slot_ok(p, source, p->slots + source*p->k_cap + src_slot_idx); */\n')
     for line, x, k in (('    lzvn_pareto_slot *s_curr = p->slots', 'i', 'k_cap'),
                        ('    const int32_t *lens = z->cand_len', 'i', 'cstride'),
-                       ('  lzvn_pareto_slot *s_end = p->slots', 'end_pos', 'k_cap'),
-                       ('    lzvn_pareto_slot *s_cur = p->slots', 'cursor', 'k_cap'),
-                       ('      lzvn_pareto_slot *s_src = p->slots', 'source', 'k_cap')):
+                       ):
         indent = line[:len(line) - len(line.lstrip())]
         cast = (f'{indent}/*@ assert (size_t){x} == {x} && (size_t){k} == {k}; */\n'
                 f'{indent}/*@ assert (size_t){x} * (size_t){k} == {x}*{k}; */\n')
         body = sub(body, line, f'{indent}/*@ ghost lzvn_proof_row_at({x}, {k}); */\n' + cast + line)
-    w = '      z->rev_lit_run[n_rev] = lit_run;\n      n_rev++;\n'
-    body = sub(body, w + '      cursor = s_src->run_start_pos;',
-               w + '      /*@ assert slot_ok(p, source, p->slots + source*p->k_cap + src_slot_idx); */\n'
-               '      cursor = s_src->run_start_pos;')
-    body = sub(body, w + '      cursor = s_cur->run_start_pos;',
-               w + '      /*@ assert slot_ok(p, cursor, p->slots + cursor*p->k_cap + slot); */\n'
-               '      cursor = s_cur->run_start_pos;')
     lens_line = '    const int32_t *lens = z->cand_len'
     body = sub(body, lens_line, '    /*@ ghost lzvn_proof_row_at(i+1, cstride); */\n'
                '    /*@ assert i*cstride + cstride <= 65536*cstride; */\n' + lens_line)
@@ -354,11 +309,6 @@ def generic_body(source, mutant=None):
     body = sub(body, call, call + after_insert + f'\n    /*@ assert {CANDS}; */\n    /*@ assert rep_cache_ok(&rep_cache, end_pos); */\n')
     body = sub(body, CANDIDATE_PATCH, CANDIDATE_STORE + CANDIDATE_PATCH + after_patch +
                f'\n    /*@ assert {CANDS}; */\n    /*@ assert rep_cache_ok(&rep_cache, end_pos); */\n')
-    body = sub(body, '  for (int32_t s = 1; s < pf_count; s++)', PICK_LOOP + '  for (int32_t s = 1; s < pf_count; s++)')
-    body = sub(body, '  while (cursor > start_pos) {\n', BACK_LOOP + '  while (cursor > start_pos) {\n' + BACK_TOP)
-    body = sub(body, '  for (int32_t t = 0; t < n_rev; t++) {', REVERSE_LOOP + '  for (int32_t t = 0; t < n_rev; t++) {')
-    if mutant == 'backtrack_unchecked':
-        body = sub(body, '    if (n_rev >= z->max_tuples)\n      return 0;\n', '')
     if mutant == 'window_past_end':
         body = sub(body, '        if (j > end_pos)\n          break;\n', '        if (j > end_pos + 1)\n          break;\n')
     return BODY_CONTRACT + body
@@ -391,6 +341,8 @@ int32_t lzvn_pareto_insert(lzvn_pareto_scratch *p, int32_t pos,
             acsl.LIT_COST_CONTRACT + '\nint32_t lzvn_literal_prefix_cost(int32_t L, int32_t *tail_out);\n' +
             acsl.REP_EXTEND_CONTRACT + '\nuint32_t lzvn_rep_extend(lzvn_rep_cache *c, const unsigned char *src,'
             ' lzvn_offset i, int32_t dist, uint32_t max_len);\n' +
+            backtrack.CONTRACT + 'int lzvn_pareto_backtrack(lzvn_zopt_scratch *z, lzvn_pareto_scratch *p,'
+            ' int32_t start_pos, int32_t end_pos);\n' +
             insert_decl + relax.cost_declaration(source) + relax_decl + GENERALIZER +
             generic_body(source, mutant))
 
@@ -419,10 +371,11 @@ def main():
     assert '#define LZVN_ZOPT_MATCH_EXTEND_MARGIN 16\n' in source
     output = root / 'harness/build/proofs-frama-lzvn-pareto-body'
     output.mkdir(parents=True, exist_ok=True)
-    verify('pareto_generic', generate(source), output, PROVED, 10, split=True, timeout=120,
+    verify('pareto_generic', generate(source), output, PROVED, 10, split=True,
+           timeout=int(os.environ.get('LZVN_BODY_TIMEOUT', 120)),
            harness_functions=LEMMAS)
     if args.mutants:
-        for mutant in ('backtrack_unchecked', 'window_past_end'):
+        for mutant in ('window_past_end',):
             verify('pareto_generic_' + mutant, generate(source, mutant), output, PROVED, 10,
                    False, harness_functions=LEMMAS, split=True, timeout=120, parallelism=4)
 

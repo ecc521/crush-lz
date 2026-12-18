@@ -14,6 +14,16 @@ import sys
 sys.dont_write_bytecode=True
 import fast_tail
 from wp_common import verify
+from rewrite_check import Rewrite
+
+SRC='zbm_build_compressed_chunk_fast'
+INIT_SLICE=Rewrite('slice of zbm_build_compressed_chunk_fast: the chunk reset before the index rebuild',
+                   source=SRC,piece=('state->read = 0;','zbm_fast_prepare_index('),before='{',after='}')
+LOOP_SLICE=Rewrite('slice of zbm_build_compressed_chunk_fast: the tail loop, with the local literal cursor `lit` read through '
+                   'the pointer litp (the same object), and two locals read only by annotations',
+                   source=SRC,piece=('while(state->read < state->decmp_len)','if((size_t)(lit - lit0)'),
+                   before='{ uint32_t initial=state->read; uint8_t *start=(*litp);',after='}',
+                   subs=[('zbm_fast_tail_block(state, &lit);','zbm_fast_tail_block(state, &(*litp));')])
 
 
 def generate_init(source):
@@ -120,8 +130,8 @@ def main():
     args=parser.parse_args()
     source=Path('crates/lzbitmap/csrc/libzbitmap.c').read_text()
     output=Path('harness/build/proofs-frama-fast-compose');output.mkdir(parents=True,exist_ok=True)
-    verify('fast_init',generate_init(source),output,['proof_fast_init'],18,split=True)
-    verify('tail_loop',generate_loop(source),output,['proof_fast_tail_loop'],109,split=True)
+    verify('fast_init',generate_init(source),output,['proof_fast_init'],18,split=True,transformed={'proof_fast_init':INIT_SLICE})
+    verify('tail_loop',generate_loop(source),output,['proof_fast_tail_loop'],109,split=True,transformed={'proof_fast_tail_loop':LOOP_SLICE})
     if args.mutants:
         a=source.index('static int zbm_build_compressed_chunk_fast(')
         b=source.index('/* ------------------------------------------------------------------ */',a)

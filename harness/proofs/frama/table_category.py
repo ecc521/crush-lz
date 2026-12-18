@@ -11,6 +11,15 @@ import argparse
 import sys
 sys.dont_write_bytecode=True
 from wp_common import verify
+from rewrite_check import Rewrite, declared
+# The proof function takes an extra read-only `query` key (a free index that
+# lifts the postcondition to every key); the body gains `(void)query;` and a
+# call to a contracted arithmetic fact (assigns nothing) before the default store.
+verify=declared(verify,(),{'zbm_build_bmap_num_table':Rewrite(
+    'unused extra parameter acknowledged, one pure arithmetic-fact call before the default-category store',
+    subs=[('unsigned key;','(void)query; unsigned key;'),
+          ('state->bmap_num_tbl[key] = (uint8_t)(key >> 8);',
+           '{ proof_default_key(key); state->bmap_num_tbl[key] = (uint8_t)(key >> 8); }')])})
 
 
 def generate(source):

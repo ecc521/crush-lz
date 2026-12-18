@@ -29,29 +29,40 @@ HEADER = r'''
 #define LZFSE_LITERALS_PER_BLOCK (4 * LZFSE_MATCHES_PER_BLOCK)
 #define LZFSE_ENCODE_MAX_L_VALUE 315
 #define LZFSE_ENCODE_MAX_M_VALUE 2359
+#define LZFSE_LMD_STATS_WORDS 104
 typedef int64_t lzfse_offset;
-
-/* The fields crushlzfse_fast_emit and lzfse_backend_match touch. */
-typedef struct {
-  const uint8_t *src;
-  lzfse_offset src_end;
-  lzfse_offset src_literal;
-  uint8_t *dst;
-  uint8_t *dst_begin;
-  uint8_t *dst_end;
-  uint32_t n_matches;
-  uint32_t n_literals;
-  uint32_t l_values[LZFSE_MATCHES_PER_BLOCK];
-  uint32_t m_values[LZFSE_MATCHES_PER_BLOCK];
-  uint32_t d_values[LZFSE_MATCHES_PER_BLOCK];
-  uint8_t literals[LZFSE_LITERALS_PER_BLOCK];
-} lzfse_encoder_state;
 
 typedef struct {
   lzfse_offset pos;
   lzfse_offset ref;
   uint32_t length;
 } lzfse_match;
+
+/* The optimal strategy's scratch, which the fast and lazy strategies never
+   carry (their contracts require s->zopt == NULL). */
+typedef struct { int opaque; } lzfse_zopt_scratch;
+
+/* Every field of lzfse_encoder_state, as in lzfse_internal.h. */
+typedef struct {
+  const uint8_t *src;
+  lzfse_offset src_end;
+  lzfse_offset src_literal;
+  lzfse_offset src_encode_i;
+  lzfse_offset src_encode_end;
+  uint8_t *dst;
+  uint8_t *dst_begin;
+  uint8_t *dst_end;
+  lzfse_match pending;
+  uint32_t n_matches;
+  uint32_t n_literals;
+  const uint32_t *lmd_seed;
+  uint32_t *lmd_stats;
+  uint32_t l_values[LZFSE_MATCHES_PER_BLOCK];
+  uint32_t m_values[LZFSE_MATCHES_PER_BLOCK];
+  uint32_t d_values[LZFSE_MATCHES_PER_BLOCK];
+  uint8_t literals[LZFSE_LITERALS_PER_BLOCK];
+  lzfse_zopt_scratch *zopt;
+} lzfse_encoder_state;
 
 /* Two 8-byte loads, then two 8-byte stores; declared on bytes, as every
    call here passes uint8_t pointers. */
@@ -60,51 +71,101 @@ typedef struct {
 */
 void copy16(uint8_t *dst, const uint8_t *src);
 
-/* The block invariant LZFSE_ENCODE_BLOCK_OK states at one index. */
-/*@ predicate BLOCK_OK(lzfse_encoder_state *s) =
-      s->n_matches <= LZFSE_MATCHES_PER_BLOCK && s->n_literals <= LZFSE_LITERALS_PER_BLOCK - 16 &&
+/* The clauses of lzfse_internal.h, with the CBMC ghost block index spelled
+   as a quantifier (a contract proved at a nondeterministic index holds at
+   every index; README.md, LZFSE block invariant). */
+/*@ predicate BLOCK_COUNTS(lzfse_encoder_state *s) =
+      s->n_matches <= LZFSE_MATCHES_PER_BLOCK && s->n_literals <= LZFSE_LITERALS_PER_BLOCK - 16;
+    predicate BLOCK_VALUES(lzfse_encoder_state *s) =
       \forall integer i; 0 <= i < s->n_matches ==>
         s->l_values[i] <= LZFSE_ENCODE_MAX_L_VALUE && s->m_values[i] <= LZFSE_ENCODE_MAX_M_VALUE &&
         s->d_values[i] <= 262139;
+    // LZFSE_ENCODE_BLOCK_OK; the loops state the two halves as separate
+    // invariants so a counts goal reaches the provers without the quantifier.
+    predicate BLOCK_OK(lzfse_encoder_state *s) = BLOCK_COUNTS(s) && BLOCK_VALUES(s);
+    // LZFSE_ENCODE_DST_IN_RANGE
+    predicate DST_IN_RANGE(lzfse_encoder_state *s) =
+      \base_addr(s->dst) == \base_addr(s->dst_begin) && s->dst_begin <= s->dst <= s->dst_end;
+    logic integer DST_LEN(lzfse_encoder_state *s) = s->dst_end - s->dst_begin;
+    // LZFSE_ENCODE_DST_OK, and the output apart from the state
+    predicate DST_OK(lzfse_encoder_state *s) =
+      s->dst_begin != \null && s->dst_begin <= s->dst_end &&
+      \valid(s->dst_begin + (0 .. DST_LEN(s) - 1)) &&
+      \separated(s, s->dst_begin + (0 .. DST_LEN(s) - 1)) &&
+      s->dst_begin <= s->dst <= s->dst_end;
+    // LZFSE_ENCODE_SRC_OK
+    predicate SRC_OK(lzfse_encoder_state *s) =
+      0 <= s->src_end <= 2147483631 && 0 <= s->src_literal <= s->src_end &&
+      (s->src_end == 0 || s->src != \null) &&
+      \valid_read(s->src + (0 .. s->src_end - 1)) &&
+      \separated(s, s->src + (0 .. s->src_end - 1));
+    // LZFSE_ENCODE_AUX_OK with the fast and lazy strategies' zopt == NULL
+    predicate AUX_OK(lzfse_encoder_state *s) =
+      s->zopt == \null &&
+      (s->lmd_stats == \null ||
+       (\valid(s->lmd_stats + (0 .. LZFSE_LMD_STATS_WORDS - 1)) &&
+        \separated(s, s->lmd_stats + (0 .. LZFSE_LMD_STATS_WORDS - 1))));
 */
 
-/* lzfse_backend_match's CBMC contract: it may flush and refill the block,
-   and keeps the buffer fields (LZFSE_ENCODE_KEEPS_BUFFERS). */
+/* lzfse_backend_match's CBMC contract, requires and ensures clause by clause. */
 /*@ requires \valid(s) && \valid_read(match);
-    requires s->dst_begin <= s->dst <= s->dst_end;
+    requires \separated(s, match);
     requires 0 <= s->src_literal <= match->pos;
     requires match->pos + (lzfse_offset)match->length <= s->src_end;
     requires match->pos - 262139 <= match->ref < match->pos && 0 <= match->ref;
-    requires BLOCK_OK(s);
-    assigns s->dst, s->src_literal, s->n_matches, s->n_literals,
+    requires SRC_OK(s) && DST_OK(s) && AUX_OK(s) && BLOCK_OK(s);
+    requires DST_IN_RANGE(s);
+    assigns s->dst, s->src_literal, s->src_encode_i, s->src_encode_end, s->n_matches, s->n_literals,
             s->l_values[0 .. LZFSE_MATCHES_PER_BLOCK - 1], s->m_values[0 .. LZFSE_MATCHES_PER_BLOCK - 1],
-            s->d_values[0 .. LZFSE_MATCHES_PER_BLOCK - 1], s->literals[0 .. LZFSE_LITERALS_PER_BLOCK - 1];
+            s->d_values[0 .. LZFSE_MATCHES_PER_BLOCK - 1], s->literals[0 .. LZFSE_LITERALS_PER_BLOCK - 1],
+            s->dst_begin[0 .. DST_LEN(s) - 1],
+            s->lmd_stats[0 .. LZFSE_LMD_STATS_WORDS - 1];
     ensures \result == 0 || \result == -2;
-    ensures s->dst_begin <= s->dst <= s->dst_end;
+    ensures DST_IN_RANGE(s);
     ensures \result == 0 ==> s->src_literal == match->pos + (lzfse_offset)match->length;
     ensures \result != 0 ==> s->src_literal == \old(s->src_literal);
     ensures BLOCK_OK(s);
 */
 int lzfse_backend_match(lzfse_encoder_state *s, const lzfse_match *match);
+
+/* lzfse_backend_literals' CBMC contract. */
+/*@ requires \valid(s);
+    requires 0 <= L <= s->src_end - s->src_literal;
+    requires SRC_OK(s) && DST_OK(s) && AUX_OK(s) && BLOCK_OK(s);
+    requires DST_IN_RANGE(s);
+    assigns s->dst, s->src_literal, s->src_encode_i, s->src_encode_end, s->n_matches, s->n_literals,
+            s->l_values[0 .. LZFSE_MATCHES_PER_BLOCK - 1], s->m_values[0 .. LZFSE_MATCHES_PER_BLOCK - 1],
+            s->d_values[0 .. LZFSE_MATCHES_PER_BLOCK - 1], s->literals[0 .. LZFSE_LITERALS_PER_BLOCK - 1],
+            s->dst_begin[0 .. DST_LEN(s) - 1],
+            s->lmd_stats[0 .. LZFSE_LMD_STATS_WORDS - 1];
+    ensures \result == 0 || \result == -2;
+    ensures \result == 0 ==> s->src_literal == \old(s->src_literal) + L;
+    ensures \result != 0 ==> s->src_literal == \old(s->src_literal);
+    ensures DST_IN_RANGE(s);
+    ensures BLOCK_OK(s);
+*/
+int lzfse_backend_literals(lzfse_encoder_state *s, lzfse_offset L);
 '''
 
+# The fast path's contract; the loops' stubs for crushlzfse_fast_emit are
+# this text, so the loops call exactly what this script proves.
 CONTRACT = r'''
 /*@ requires \valid(s);
     requires 0 <= anchor <= mpos && anchor == s->src_literal;
     requires mpos - anchor <= 0xffffffff;
     requires len >= 4 && mpos + len <= s->src_end - 8;
     requires 1 <= d <= mpos && d <= 262139;
-    requires s->dst_begin <= s->dst <= s->dst_end;
-    requires BLOCK_OK(s);
-    requires \object_pointer(s->src) && \valid_read(s->src + (anchor .. mpos + 15));
-    requires \separated(s, s->src + (anchor .. mpos + 15));
-    assigns s->src_literal, s->dst, s->n_matches, s->n_literals,
+    requires SRC_OK(s) && DST_OK(s) && AUX_OK(s) && BLOCK_OK(s) && DST_IN_RANGE(s);
+    requires \valid_read(s->src + (anchor .. mpos + 15));
+    assigns s->src_literal, s->dst, s->src_encode_i, s->src_encode_end, s->n_matches, s->n_literals,
             s->l_values[0 .. LZFSE_MATCHES_PER_BLOCK - 1], s->m_values[0 .. LZFSE_MATCHES_PER_BLOCK - 1],
-            s->d_values[0 .. LZFSE_MATCHES_PER_BLOCK - 1], s->literals[0 .. LZFSE_LITERALS_PER_BLOCK - 1];
+            s->d_values[0 .. LZFSE_MATCHES_PER_BLOCK - 1], s->literals[0 .. LZFSE_LITERALS_PER_BLOCK - 1],
+            s->dst_begin[0 .. DST_LEN(s) - 1],
+            s->lmd_stats[0 .. LZFSE_LMD_STATS_WORDS - 1];
     ensures \result == 0 || \result == -2;
     ensures \result == 0 ==> s->src_literal == mpos + len;
     ensures 0 <= s->src_literal <= s->src_end;
-    ensures s->dst_begin <= s->dst <= s->dst_end;
+    ensures DST_IN_RANGE(s);
     ensures BLOCK_OK(s);
 */
 '''

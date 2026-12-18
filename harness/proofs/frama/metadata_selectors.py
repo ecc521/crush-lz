@@ -94,6 +94,13 @@ def generate(source,name):
     return g,functions
 
 
+def rewrites(name):
+    # The generators only add annotations to the writers the metadata scripts prove.
+    module={'bitmap':bitmap_metadata,'fused':fused_metadata}[name]
+    function='zbm_write_metadata_2' if name=='bitmap' else 'zbm_write_metadata_12'
+    return dict(harness_functions=module.HARNESS,transformed={function:module.REWRITE})
+
+
 def main():
     import argparse
     import concurrent.futures
@@ -106,7 +113,8 @@ def main():
     def prove(name,text,expected=True):
         generated,functions=generate(text,name)
         verify(name+'_selectors'+('' if expected else '_invalid_value'),generated,
-               output,functions,257 if name=='bitmap' else 238,expected,split=True)
+               output,functions,257 if name=='bitmap' else 238,expected,split=True,timeout=120,
+               **rewrites(name))
     with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
         list(pool.map(lambda name:prove(name,source),['bitmap','fused']))
     if args.mutants:

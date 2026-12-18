@@ -10,6 +10,7 @@ import argparse
 import sys
 sys.dont_write_bytecode = True
 from wp_common import verify
+from rewrite_check import Rewrite
 
 
 def generate(source):
@@ -90,7 +91,7 @@ uint8_t *proof_memmove(uint8_t *dst,const uint8_t *src,size_t count);
     requires 0<=src_size<=PTRDIFF_MAX;
     requires 0<=dest_size<=PTRDIFF_MAX;
     requires \valid_read(src+(0 .. src_size-1));
-    requires \valid(dest+(0 .. dest_size-1));
+    requires dest_size==0 ? \valid(dest) : \valid(dest+(0 .. dest_size-1));
     requires \valid(out_len);
     requires state_bytes == (row->mode==CRUSHLZ4_MODE_HC ? sizeof(LZ4_streamHC_t) : sizeof(LZ4_stream_t));
     requires \valid(mem+(0 .. state_bytes-1));
@@ -124,8 +125,25 @@ def main():
     output = root / 'harness/build/proofs-frama-lz4-frame'
     output.mkdir(parents=True, exist_ok=True)
     functions = ['put_le32', 'proof_frame_loop']
+    transformed = {
+        'proof_frame_loop': Rewrite(
+            'extracts the framing loop and trailer from encode(), remapping upstream LZ4 fast/HC calls and memmove to unsigned-byte contracts',
+            source='encode',
+            piece=('    while (pos < src_size)', '\ndone:'),
+            before='{\n    uint8_t *out=dest;\n    uint8_t *const out_end=out+dest_size;\n    size_t pos=0;\n    int rc=0;\n',
+            after='\ndone:\n    return rc;\n}',
+            subs=[
+                ('LZ4_compress_HC_extStateHC(', 'proof_lz4_hc('),
+                ('LZ4_compress_fast_extState(', 'proof_lz4_fast('),
+                ('(const char *)(src + pos)', '(src + pos)'),
+                ('(char *)(hdr + 12)', '(hdr + 12)'),
+                ('memmove(hdr + 8, src + pos, block)', 'proof_memmove(hdr + 8, src + pos, block)'),
+                ('\n#endif\n', ''),
+            ],
+        ),
+    }
     verify('lz4_frame', generate(source), output, functions, 700,
-           split=True, include_dirs=('crates/crushlz4/csrc',))
+           split=True, include_dirs=('crates/crushlz4/csrc',), transformed=transformed)
     if args.mutants:
         for name, old, new in [
             ('no_capacity', 'if ((size_t)(out_end - hdr) < 8 + block)', 'if (0)'),

@@ -17,12 +17,17 @@ PREDICATES=r'''
      \forall integer k; 0<=k<ZBM_POSSIBLE_BMPROTS && k%4==3 ==> counts[k]==0;
  lemma cand_below: \forall integer b,c,s,q; 0<=q<s && b<c ==> b*s+q<c*s;
  lemma cand_above: \forall integer b,c,s,q; 0<=q && 0<=s && c<b ==> c*s+s<=b*s+q;
+ lemma cand_range_ok: \forall integer b,s,q; 0<=b<ZBM_MAX_BITMAP_COUNT && 1<=s && 0<=q<s ==> 0<=b*s+q && b*s+q<ZBM_MAX_BITMAP_COUNT*s;
  predicate proof_table_ok{L}(uint8_t *tbl) = \forall integer k; 0<=k<ZBM_POSSIBLE_BMPROTS ==> tbl[k]<=14;
  predicate recorded{L}(struct zbm_compress_state *s, integer lo, integer hi) =
      \forall integer b; lo<=b<hi ==> s->dp_ncand[b]>=1;
  predicate cands_ok{L}(struct zbm_compress_state *s) =
-     \forall integer b,q; 0<=b<ZBM_MAX_BITMAP_COUNT && 0<=q<s->dp_ncand[b] ==>
-       s->dp_ncand[b]<=s->dp_cand_stride && 8<=s->dp_cand[b*s->dp_cand_stride+q]<=s->preread+8*b;
+     (\forall integer b; 0<=b<ZBM_MAX_BITMAP_COUNT ==> s->dp_ncand[b]<=s->dp_cand_stride) &&
+     (\forall integer k,b; 0<=b<ZBM_MAX_BITMAP_COUNT && b*s->dp_cand_stride<=k<b*s->dp_cand_stride+s->dp_ncand[b] ==>
+       8<=s->dp_cand[k]<=s->preread+8*b);
+ lemma dp_cand_idx_ok{L}: \forall struct zbm_compress_state *s, integer b, q;
+     cands_ok(s) && 0<=b<ZBM_MAX_BITMAP_COUNT && 0<=q<s->dp_ncand[b] && 1<=s->dp_cand_stride ==>
+       0<=b*s->dp_cand_stride+q && b*s->dp_cand_stride+q<ZBM_MAX_BITMAP_COUNT*s->dp_cand_stride;
 */
 '''
 

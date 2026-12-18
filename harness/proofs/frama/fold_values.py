@@ -11,6 +11,12 @@ import sys
 sys.dont_write_bytecode=True
 import count_init
 from wp_common import verify
+from rewrite_check import Rewrite, declared
+FOLD_SLICE=Rewrite(count_init.FAST_SLICE.reason+'; a call to proof_fold_unique (assigns nothing: the fold is injective) before it',
+                   source='zbm_build_metadata_fast',piece=count_init.FAST_SLICE.piece,before=count_init.FAST_SLICE.before,
+                   after=count_init.FAST_SLICE.after,
+                   subs=[('for(key = 0; key < (3u << 8); ++key)','for(key = 0; key < (3u << 8); ++key) { proof_fold_unique(key); unsigned proof_index=proof_fold_index(key); (void)proof_index;')])
+verify=declared(verify,('proof_fold_unique',),{'proof_fast_count_fold':FOLD_SLICE})
 
 
 def generate(source):

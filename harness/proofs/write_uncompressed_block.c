@@ -27,8 +27,9 @@ void harness(void)
 {
     size_t sn = nondet_size();
     __CPROVER_assume(sn <= (size_t)LZFSE_ZOPT_BLOCK_SIZE);
-    uint8_t *sbuf = malloc(sn);
-    __CPROVER_assume(sbuf != NULL);
+    /* An empty input may come with a NULL source (the public contract). */
+    uint8_t *sbuf = sn == 0 && nondet_bool() ? NULL : malloc(sn);
+    __CPROVER_assume(sbuf != NULL || sn == 0);
 
     size_t dn = nondet_size();
     __CPROVER_assume(dn <= (size_t)LZFSE_ZOPT_BLOCK_SIZE + 12);
@@ -48,6 +49,7 @@ void harness(void)
     PROOF_REACHABLE(sn + 12 > dn, "insufficient dst");
     PROOF_REACHABLE(sn + 12 <= dn, "successful write");
     PROOF_REACHABLE(sn == 0 && dn >= 12, "empty input write");
+    PROOF_REACHABLE(sbuf == NULL && dn >= 12, "empty input write from a NULL source");
     PROOF_REACHABLE(sn == (size_t)LZFSE_ZOPT_BLOCK_SIZE && dn == sn + 12,
                     "maximum single-block raw write");
 }

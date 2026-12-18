@@ -85,6 +85,8 @@ def main():
     import argparse
     import concurrent.futures
     from wp_common import verify, witness
+    from rewrite_check import declared
+    verify=declared(verify,('proof_literal_prefix', 'proof_literal_bit_step'))
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--mutants',action='store_true')
     args=parser.parse_args()

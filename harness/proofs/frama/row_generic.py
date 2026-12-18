@@ -15,6 +15,7 @@ import argparse
 import sys
 sys.dont_write_bytecode=True
 from wp_common import POINTER_FRAMES, verify
+from rewrite_check import Rewrite
 from row_common import row_defines, PREFIX_END, BUF, TAB, TAB2, CAND, POS, PREDICATES, TABLES_OK, GEOMETRY, KEPT, ROW_PARAMS
 
 
@@ -53,6 +54,17 @@ uint32_t proof_ring_lane(uint64_t ring, int i);
 int proof_out_of_band(uint32_t d, uint32_t band);
 /*@ requires \valid(lo) && \valid(hi) && \separated(lo,hi); assigns *lo,*hi; */
 static void zbm_mru8_touch(uint64_t *lo, uint64_t *hi, uint32_t p);
+/*@ requires \valid_read(s);
+   requires \valid_read(s->dp_ncand + (0 .. ZBM_MAX_BITMAP_COUNT - 1));
+   requires 1 <= s->dp_cand_stride <= 255;
+   requires \valid_read(s->dp_cand + (0 .. ZBM_MAX_BITMAP_COUNT * s->dp_cand_stride - 1));
+   requires \forall integer b; 0 <= b < ZBM_MAX_BITMAP_COUNT ==> s->dp_ncand[b] <= s->dp_cand_stride;
+   requires \forall integer k, b; 0 <= b < ZBM_MAX_BITMAP_COUNT && b * s->dp_cand_stride <= k < b * s->dp_cand_stride + s->dp_ncand[b] ==>
+     8 <= s->dp_cand[k] <= s->preread + 8 * b;
+   assigns \nothing;
+   ensures cands_ok(s);
+*/
+static void proof_cands_ok(const struct zbm_compress_state *s) { }
 '''
 
 # zbm_commit_block_pbc and zbm_commit_block as frama/commit_block.py proves them.
@@ -102,7 +114,7 @@ INDEX=r'''
  requires row_geom(state->row_ways,state->row_sh);
  requires \valid(TAB);
  requires state->row_tab2==\null || (18<=state->row_sh2<=31 && \valid(TAB2) && \separated(TAB2,state));
- requires state->buf_len<=0x1000000000000 && \valid_read(BUF);
+ requires state->buf_len<=0x1000000000000 && \object_pointer(state->buf_base) && \valid_read(BUF);
  assigns state->row_tab[0 .. 262143],state->row_tab2[0 .. 65535];
 */
 static void zbm_row_index_range(struct zbm_compress_state *state, uint32_t from, uint32_t to);
@@ -193,8 +205,21 @@ def cut(source,start,end):
     return source[a:b]
 
 
+# The replacements the generators perform on shipping text, recorded per
+# generated function so that wp_common can check each generated body against
+# the shipping text with exactly these edits (rewrite_check.Rewrite).
+SUBS={}
+SECTION=['']
+
+
+def section(name):
+    SECTION[0]=name
+    SUBS[name]=[]
+
+
 def sub(text,old,new,count=1):
     assert text.count(old)==count,old
+    SUBS.setdefault(SECTION[0],[]).append((old,new))
     return text.replace(old,new)
 
 
@@ -205,6 +230,7 @@ def generate(source):
     g+=r'''/*@ requires 0<=len; assigns \nothing; ensures 0<=\result<=1; */
 '''+cut(source,'static int zbm_nibble_extend_delta(int len)','/* zbm_bmprot() for a pair')
     g+=cut(source,'struct zbm_candidate {','/* A chunk\'s final block only')
+    section('')
     short=cut(source,'static uint64_t zbm_load_needle_short(','/* The needle and this block')
     short=sub(short,'    for(i = 0; i < bytecnt; ++i)',
               '    /*@ loop invariant 0<=i<=bytecnt; loop assigns i,needle; loop variant bytecnt-i; */\n'
@@ -212,6 +238,7 @@ def generate(source):
     g+=NEEDLE_SHORT+short
     g+=cut(source,'struct zbm_needle {','static struct zbm_needle zbm_read_needle(')
     g+=NEEDLE+cut(source,'static struct zbm_needle zbm_read_needle(','/*\n * Scores the gathered')
+    section('zbm_score_loop')
     loop=cut(source,'static inline int zbm_score_loop(','static void zbm_score_and_commit_candidates(')
     loop=sub(loop,'int bmprot = zbm_bmprot_of(cand_bitmap, period_bytecnt);',
              'int bmprot = proof_bmprot_of(cand_bitmap, period_bytecnt);')
@@ -224,6 +251,7 @@ def generate(source):
     g+=SCORE_COMMIT+commit
     g+=r'''/*@ requires \valid_read(state) && 0<=state->params.p.row.dist_cache_size; assigns \nothing; ensures 0<=\result<=8; */
 '''+cut(source,'static inline int zbm_row_mru_lanes(','/*\n * One block, the general form')
+    section('zbm_decide_block_row_generic')
     gen=cut(source,'static void zbm_decide_block_row_generic(','/* The loop-invariant vectors')
     gen=sub(gen,'uint32_t cp = (uint32_t)((i < 4 ? state->row_mru : state->row_mru2) >> (16 * (i & 3))) & 0xffffu;',
             'uint32_t cp = proof_ring_lane(i < 4 ? state->row_mru : state->row_mru2, i);')
@@ -243,16 +271,47 @@ def generate(source):
             '             loop assigns k,best_cost,best_d;\n             loop variant ways-k; */\n'
             '            for(k = 0; k < ways; ++k) {'.replace('@POS',POS))
     gen=sub(gen,'        for(q = 0; q < nrec; ++q)',
+            '        /*@ assert 0<=blk<ZBM_MAX_BITMAP_COUNT && 1<=nrec<=2 && nrec<=state->dp_cand_stride; */\n'
+            '        /*@ assert 0<=blk*state->dp_cand_stride && blk*state->dp_cand_stride+nrec-1<ZBM_MAX_BITMAP_COUNT*state->dp_cand_stride; */\n'
+            '        /*@ assert blk*state->dp_cand_stride+nrec<=blk*state->dp_cand_stride+state->dp_cand_stride; */\n'
+            '        /*@ assert \\forall integer k, b; 0 <= b < ZBM_MAX_BITMAP_COUNT && b * state->dp_cand_stride <= k < b * state->dp_cand_stride + state->dp_ncand[b] ==> 8 <= state->dp_cand[k] <= state->preread + 8 * b; */\n'
             '        /*@ loop invariant 0<=q<=nrec;\n'
-            '         loop invariant \\forall integer r; 0<=r<q ==> 8<=state->dp_cand[blk*state->dp_cand_stride+r]<=@POS;\n'
+            '         loop invariant \\forall integer k; blk*state->dp_cand_stride<=k<blk*state->dp_cand_stride+q ==> 8<=state->dp_cand[k]<=@POS;\n'
+            '         loop invariant \\forall integer b; 0<=b<ZBM_MAX_BITMAP_COUNT ==> state->dp_ncand[b]<=state->dp_cand_stride;\n'
+            '         loop invariant \\forall integer k, b; 0<=b<ZBM_MAX_BITMAP_COUNT && b!=blk && b*state->dp_cand_stride<=k<b*state->dp_cand_stride+state->dp_ncand[b] ==>\n'
+            '          8<=state->dp_cand[k]<=state->preread+8*b;\n'
             '         loop assigns q,state->dp_cand[blk*state->dp_cand_stride .. blk*state->dp_cand_stride+nrec-1];\n'
             '         loop variant nrec-q; */\n'
             '        for(q = 0; q < nrec; ++q)'.replace('@POS',POS))
+    gen=sub(gen,'        state->dp_ncand[blk] = (uint8_t)nrec;\n',
+            '        state->dp_ncand[blk] = (uint8_t)nrec;\n'
+            '        /*@ assert \\forall integer b; 0<=b<ZBM_MAX_BITMAP_COUNT ==> state->dp_ncand[b]<=state->dp_cand_stride; */\n'
+            '        /*@ assert \\forall integer k, b; 0<=b<ZBM_MAX_BITMAP_COUNT && b*state->dp_cand_stride<=k<b*state->dp_cand_stride+state->dp_ncand[b] ==> 8<=state->dp_cand[k]<=state->preread+8*b; */\n'
+            '        proof_cands_ok(state);\n'
+            '        /*@ assert cands_ok(state); */\n')
     g+=GENERIC+gen
     return g
 
 
-FUNCTIONS=['zbm_nibble_extend_delta','zbm_load_needle_short','zbm_read_needle','zbm_score_loop',
+def declared_rewrites():
+    return {
+        'zbm_score_loop':Rewrite('the candidate-pair key is computed by a contract (proof_bmprot_of, CBMC-checked); the rest are loop annotations',
+                                 subs=list(SUBS['zbm_score_loop'])),
+        'zbm_decide_block_row_generic':Rewrite('the ring lane extraction, the out-of-band test and the bucket base are computed by '
+            'pure contracts (proof_ring_lane, proof_out_of_band, proof_bucket_base, checked by CBMC row targets); the rest are loop annotations',
+            subs=list(SUBS['zbm_decide_block_row_generic']))}
+
+
+MUTANTS=[
+    # a candidate distance outside [8, position] reaches the DP table and the history loads
+    ('row_generic_no_band_check','proof_out_of_band(d, band)','0'),
+    # one bucket entry past the bucket
+    ('row_generic_bucket_overread','for(k = 0; k < ways; ++k) {','for(k = 0; k <= ways; ++k) {'),
+    # a ring lane past the eight the ring holds
+    ('row_generic_ring_overread','for(i = 1; i < nl; ++i) {','for(i = 1; i <= nl; ++i) {'),
+]
+
+FUNCTIONS=['proof_cands_ok','zbm_nibble_extend_delta','zbm_load_needle_short','zbm_read_needle','zbm_score_loop',
            'zbm_score_and_commit_candidates','zbm_row_mru_lanes','zbm_decide_block_row_generic']
 
 
@@ -262,7 +321,16 @@ def main():
     args=parser.parse_args()
     source=Path('crates/lzbitmap/csrc/libzbitmap.c').read_text()
     output=Path('harness/build/proofs-frama-row-generic');output.mkdir(parents=True,exist_ok=True)
-    verify('row_generic',generate(source),output,FUNCTIONS,1,split=True,allowed_warnings=POINTER_FRAMES)
+    verify('row_generic',generate(source),output,FUNCTIONS,1,split=True,allowed_warnings=POINTER_FRAMES,
+           transformed=declared_rewrites(),harness_functions=('proof_cands_ok',))
+    if args.mutants:
+        # Unsafe variants of the generated text (the sites are inside the edited
+        # functions, so they are mutated after generation).
+        good=generate(source)
+        for tag,old,new in MUTANTS:
+            assert good.count(old)==1,'mutation site changed: '+old
+            verify(tag,good.replace(old,new),output,['zbm_decide_block_row_generic'],1,False,split=True,
+                   allowed_warnings=POINTER_FRAMES)
 
 
 if __name__=='__main__':

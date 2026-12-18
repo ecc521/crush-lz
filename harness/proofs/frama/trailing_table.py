@@ -9,6 +9,12 @@ import argparse
 import sys
 sys.dont_write_bytecode=True
 from wp_common import verify,DOMAIN
+from rewrite_check import Rewrite, declared
+verify=declared(verify,(),{
+ 'zbm_write_single_bit':Rewrite('one call to proof_bit_shift (assigns nothing: bounds of val << offset) before the store',
+    subs=[('*bit->addr |= val << bit->offset;','proof_bit_shift(val,bit->offset); *bit->addr |= val << bit->offset;')]),
+ 'zbm_write_single_bitmap':Rewrite('two locals remembering the starting cursor and offset, read only by loop annotations',
+    subs=[('int i;','int i; uint8_t *start=bit->addr; int initial=bit->offset;')])})
 
 
 def generate(source):

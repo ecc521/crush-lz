@@ -7,6 +7,17 @@ contract models the C library's fixed two-byte footprint, not output bytes.
 from pathlib import Path
 import sys
 sys.dont_write_bytecode = True
+from rewrite_check import Rewrite
+
+
+# The only edit to the shipping writer: a read-only bookkeeping array of the
+# period byte counts' prefix sums, built by a helper that assigns only the
+# array. The loop annotations are comments.
+HARNESS = ('proof_build_period_prefix', 'proof_trial_destination')
+PREFIX_REWRITE = Rewrite(
+    'adds a local prefix-sum array filled by proof_build_period_prefix (assigns only that array)',
+    subs=[('int i;', 'int i; unsigned proof_prefix[ZBM_MAX_BITMAP_COUNT + 1]; '
+           'proof_build_period_prefix(state, proof_prefix, state->bmp_cnt);')])
 
 
 def generate(source):
@@ -125,7 +136,8 @@ def main():
         assert generated.count('loop invariant') == 14
         verify(name, generated, output,
                ['proof_build_period_prefix', 'zbm_write_metadata_1', 'proof_trial_destination'],
-               130, expected)
+               130, expected, harness_functions=HARNESS,
+               transformed={'zbm_write_metadata_1': PREFIX_REWRITE})
 
     # Concrete executions of the unmodified C file witness satisfiable empty,
     # tight, short and speculative-store contracts, including 4096 blocks.

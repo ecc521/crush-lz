@@ -9,6 +9,8 @@ import sys
 sys.dont_write_bytecode=True
 import fast_tail
 from wp_common import verify
+from rewrite_check import Rewrite, declared
+verify=declared(verify,(),{'zbm_fast_tail_block':fast_tail.TAIL_REWRITE})
 
 
 def generate(source):

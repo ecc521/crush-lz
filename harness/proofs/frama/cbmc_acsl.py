@@ -116,14 +116,27 @@ def canonical(expr):
     return expr
 
 
+# pointer text -> bytes per element, for scripts whose CBMC contracts size typed pointers in bytes
+ELEMENT_BYTES = {}
+
+
 def _elements(p, n):
     """CBMC sizes are bytes, ACSL ranges are elements: n written as
     COUNT * sizeof *p becomes COUNT. Any other n is taken as an element count,
-    which is right only for byte pointers."""
+    which is right only for byte pointers. A pointer listed in ELEMENT_BYTES
+    (a script's own table, empty here) has CBMC byte sizes divided down to elements."""
+    size = ELEMENT_BYTES.get(p.strip('() '))
+    if size:
+        return f'({n})/{size}'
     m = re.fullmatch(r'(.*\S)\s*\*\s*sizeof\s*\*\s*\(?\s*' + re.escape(p.strip('() ')) + r'\s*\)?', unparen(n))
     if m and split_args(m.group(1)) == [m.group(1).strip()] and m.group(1).count('(') == m.group(1).count(')'):
         return m.group(1)
     return n
+
+
+def _subscripted(p):
+    """p as the base of a [a .. b] range: a pointer sum or difference needs its parentheses."""
+    return p if re.fullmatch(r'[\w>.()-]*[\w)]', p.strip()) and not re.search(r'[+-]\s*\w', re.sub(r'->', '', p)) else f'({p})'
 
 
 def _range(p, n, kind):
@@ -141,7 +154,7 @@ TABLE = {
     '__CPROVER_rw_ok': lambda p, n: _range(p, n, '\\valid'),
     '__CPROVER_w_ok': lambda p, n: _range(p, n, '\\valid'),
     '__CPROVER_old': lambda x: f'\\old({x})',
-    '__CPROVER_object_upto': lambda p, n: f'{p}[0 .. ({_elements(p, n)})-1]',
+    '__CPROVER_object_upto': lambda p, n: f'{_subscripted(p)}[0 .. ({_elements(p, n)})-1]',
     '__CPROVER_POINTER_OFFSET': lambda p: f'({p}-\\base_addr({p}))',
     # Byte ranges of character pointers; the macro's own cases (an empty
     # range, distinct objects, ordered disjoint offsets) are \separated's.

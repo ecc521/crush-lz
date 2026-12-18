@@ -100,6 +100,11 @@ def main():
     import argparse
     import concurrent.futures
     from wp_common import verify
+    from rewrite_check import declared, Rewrite
+    verify=declared(verify,('proof_end_agrees',),{'zbm_metadata_3_bytes':Rewrite(
+    'one call to proof_end_agrees (assigns nothing) after the run length, and an empty if whose body is annotation',
+    subs=[('repeat = zbm_run_length(state, i, num, &next);',
+           'repeat = zbm_run_length(state, i, num, &next); proof_end_agrees(state,i,last[i],repeat); if(i+repeat<state->bmp_cnt) { }')])})
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--mutants',action='store_true')
     args=parser.parse_args()

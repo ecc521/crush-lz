@@ -10,6 +10,10 @@ import argparse
 import sys
 sys.dont_write_bytecode=True
 from wp_common import verify
+from rewrite_check import Rewrite, declared
+verify=declared(verify,(),{'zbm_commit_block_pbc':Rewrite(
+    'one call to proof_pair_parts (assigns nothing: arithmetic facts about the pair key) before the key is formed',
+    subs=[('int bmprot = (int)bitmap << 2 | period_bytecnt;','proof_pair_parts(bitmap,period_bytecnt); int bmprot = (int)bitmap << 2 | period_bytecnt;')])})
 
 
 def generate(source):

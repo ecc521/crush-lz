@@ -361,6 +361,14 @@ register lzfse_m_symbol lzfse_symbol_maps.c "$LZFSE_CSRC" "$LZFSE_ENC_DEFS -DPRO
 register lzfse_d_symbol lzfse_symbol_maps.c "$LZFSE_CSRC" "$LZFSE_ENC_DEFS -DPROOF_MAP=2" proof_d_symbol ""
 register lzfse_store8 lzfse_store8.c "$LZFSE_CSRC" "$LZFSE_DEFS -DLZFSE_COPY_PROOF" proof_store8 \
       "proof_memcpy" "" "" "--arrays-uf-always"
+# Helpers the optimal parse's WP proofs (frama/lzfse_zopt_dp_forward.py and
+# frama/lzfse_zopt_seed_greedy.py) call through contracts.
+register lzfse_copy_slot lzfse_zopt_helpers.c "$LZFSE_CSRC" "$LZFSE_ENC_DEFS -DCRUSHLZFSE_DISPATCH_PROOF -DPROOF_HELPER=0" proof_copy_slot ""
+register lzfse_match_extend_clamped lzfse_match_extend_clamped.c "$LZFSE_CSRC" "$LZVN_DEFS" proof_match_extend_clamped ""
+register lzfse_match_extend_clamped_dual64 lzfse_match_extend_clamped.c "$LZFSE_CSRC" "$LZVN_NATIVE_DEFS -DEXPECT_MATCH_EXTEND_DUAL64" proof_match_extend_clamped ""
+register lzfse_match_extend_clamped_sse2 lzfse_match_extend_clamped.c "$LZFSE_CSRC" "$LZVN_NATIVE_DEFS $X86_V3_DEFS -DEXPECT_MATCH_EXTEND_SSE2" proof_match_extend_clamped ""
+register lzfse_load2 lzfse_zopt_helpers.c "$LZFSE_CSRC" "$LZFSE_ENC_DEFS -DCRUSHLZFSE_DISPATCH_PROOF -DPROOF_HELPER=2" proof_load2 ""
+register lzfse_l_symbol_ladder lzfse_zopt_helpers.c "$LZFSE_CSRC" "$LZFSE_ENC_DEFS -DCRUSHLZFSE_DISPATCH_PROOF -DPROOF_HELPER=3" proof_l_symbol_ladder ""
 
 
 
@@ -479,7 +487,20 @@ register zbm_pack8_correct zbm_pack8_correct.c "$ZBM_CSRC" "$ZBM_DEFS" "" "" 9
 register zbm_encoder_table zbm_encoder_table.c "$ZBM_CSRC" "$ZBM_DEFS" "" "" 137
 register zbm_encoder_magic zbm_encoder_magic.c "$ZBM_CSRC" "$ZBM_DEFS" zbm_write_magic "proof_memcpy"
 register zbm_encoder_stored zbm_encoder_stored.c "$ZBM_CSRC" "$ZBM_DEFS" zbm_build_uncompressed_chunk "proof_memcpy"
-register zbm_compress_single_chunk zbm_compress_single_chunk.c "$ZBM_CSRC" "$ZBM_DEFS" zbm_compress_single_chunk "proof_memcpy zbm_build_compressed_chunk_row zbm_build_compressed_chunk_fast zbm_build_compressed_chunk_dp zbm_build_compressed_chunk_beam" "" "" "--arrays-uf-always"
+# One target per strategy: with all four builders called the formula needs
+# more than 14 GiB. All four are in the replace list because
+# ZBM_BUILDER_OK names them; only the selected strategy's builder is called.
+# The carve the builders' contracts and the Frama-C builder bridge assume, on the shipping zbm_state_begin.
+register zbm_carve_layout zbm_carve_layout.c "$ZBM_CSRC" "$ZBM_DEFS" "" ""
+register zbm_compress_single_chunk_row zbm_compress_single_chunk.c "$ZBM_CSRC" "$ZBM_DEFS -DPROOF_STRATEGY=3 -DPROOF_BUILDER=zbm_build_compressed_chunk_row" zbm_compress_single_chunk "proof_memcpy zbm_build_compressed_chunk_row zbm_build_compressed_chunk_fast zbm_build_compressed_chunk_dp zbm_build_compressed_chunk_beam"
+register zbm_compress_single_chunk_fast zbm_compress_single_chunk.c "$ZBM_CSRC" "$ZBM_DEFS -DPROOF_STRATEGY=5 -DPROOF_BUILDER=zbm_build_compressed_chunk_fast" zbm_compress_single_chunk "proof_memcpy zbm_build_compressed_chunk_row zbm_build_compressed_chunk_fast zbm_build_compressed_chunk_dp zbm_build_compressed_chunk_beam"
+register zbm_compress_single_chunk_dp zbm_compress_single_chunk.c "$ZBM_CSRC" "$ZBM_DEFS -DPROOF_STRATEGY=2 -DPROOF_BUILDER=zbm_build_compressed_chunk_dp" zbm_compress_single_chunk "proof_memcpy zbm_build_compressed_chunk_row zbm_build_compressed_chunk_fast zbm_build_compressed_chunk_dp zbm_build_compressed_chunk_beam" "" "" "--arrays-uf-always"
+register zbm_compress_single_chunk_beam zbm_compress_single_chunk.c "$ZBM_CSRC" "$ZBM_DEFS -DPROOF_STRATEGY=4 -DPROOF_BUILDER=zbm_build_compressed_chunk_beam" zbm_compress_single_chunk "proof_memcpy zbm_build_compressed_chunk_row zbm_build_compressed_chunk_fast zbm_build_compressed_chunk_dp zbm_build_compressed_chunk_beam" "" "" "--arrays-uf-always"
+# zbm_compress_generic's chunk loop per strategy (crushlzbitmap_encode_buffer, which covers every strategy at once, does not finish).
+register zbm_compress_loop_row zbm_compress_loop.c "$ZBM_CSRC" "$ZBM_DEFS -DPROOF_SUPPLY -DPROOF_STRATEGY=3 -DPROOF_BUILDER=zbm_build_compressed_chunk_row" "" "proof_memcpy zbm_write_magic zbm_compress_single_chunk zbm_build_compressed_chunk_row zbm_build_compressed_chunk_fast zbm_build_compressed_chunk_dp zbm_build_compressed_chunk_beam" "" "" "--malloc-may-fail --arrays-uf-always"
+register zbm_compress_loop_fast zbm_compress_loop.c "$ZBM_CSRC" "$ZBM_DEFS -DPROOF_SUPPLY -DPROOF_STRATEGY=5 -DPROOF_BUILDER=zbm_build_compressed_chunk_fast" "" "proof_memcpy zbm_write_magic zbm_compress_single_chunk zbm_build_compressed_chunk_row zbm_build_compressed_chunk_fast zbm_build_compressed_chunk_dp zbm_build_compressed_chunk_beam" "" "" "--malloc-may-fail --arrays-uf-always"
+register zbm_compress_loop_dp zbm_compress_loop.c "$ZBM_CSRC" "$ZBM_DEFS -DPROOF_SUPPLY -DPROOF_STRATEGY=2 -DPROOF_BUILDER=zbm_build_compressed_chunk_dp" "" "proof_memcpy zbm_write_magic zbm_compress_single_chunk zbm_build_compressed_chunk_row zbm_build_compressed_chunk_fast zbm_build_compressed_chunk_dp zbm_build_compressed_chunk_beam" "" "" "--malloc-may-fail --arrays-uf-always"
+register zbm_compress_loop_beam zbm_compress_loop.c "$ZBM_CSRC" "$ZBM_DEFS -DPROOF_SUPPLY -DPROOF_STRATEGY=4 -DPROOF_BUILDER=zbm_build_compressed_chunk_beam" "" "proof_memcpy zbm_write_magic zbm_compress_single_chunk zbm_build_compressed_chunk_row zbm_build_compressed_chunk_fast zbm_build_compressed_chunk_dp zbm_build_compressed_chunk_beam" "" "" "--malloc-may-fail --arrays-uf-always"
 register crushlzbitmap_encode_chunk crushlzbitmap_encode_chunk.c "$ZBM_CSRC" "$ZBM_DEFS" "" "proof_memcpy zbm_write_magic zbm_compress_single_chunk" "" "" "--malloc-may-fail --arrays-uf-always"
 register crushlzbitmap_encode_buffer crushlzbitmap_encode_buffer.c "$ZBM_CSRC" "$ZBM_DEFS" "" "proof_memcpy zbm_write_magic zbm_compress_single_chunk" "" "" "--malloc-may-fail --arrays-uf-always"
 register zbm_encoder_nibbles zbm_encoder_nibbles.c "$ZBM_CSRC" "$ZBM_DEFS" zbm_write_nibbles "proof_memcpy"
@@ -1040,7 +1061,8 @@ lzvn_greedy_cursor_unreduced|lzvn_greedy_wide_step|lzvn_encode_base.c|s/uint32_t
 lzvn_greedy_any_src_begin|lzvn_greedy_wide_step|lzvn_encode_base.c|s/state->src_begin == 0 \&\& state->src_begin <= state->src_current \&\&/0 <= state->src_begin \&\& state->src_begin <= state->src_current \&\&/
 lzvn_optimal_no_size_check|lzvn_encode_optimal_buffer_pareto|lzvn_encode_base.c|s/if (src_size > (size_t)LZVN_ZOPT_BLOCK_SIZE)/if (0)/
 lzvn_optimal_wrong_return|lzvn_encode_optimal_buffer_pareto|lzvn_encode_base.c|s/return committed;/return committed + dst_size + 1;/
-lzvn_optimal_no_dp_check|lzvn_encode_optimal_buffer_pareto|lzvn_encode_base.c|s/if (!lzvn_pareto_run_dp(z, p, s, padded_end, 0, n))/if (!lzvn_pareto_run_dp(z, p, s, padded_end, 0, n) \&\& 0)/
+lzvn_optimal_no_tuple_count_check|lzvn_encode_optimal_buffer_pareto|lzvn_encode_base.c|/^size_t lzvn_encode_optimal_buffer_pareto(/,/^}/s/if ((uint32_t)n_tuples > (uint32_t)z->max_tuples)/if (0)/
+lzvn_optimal_no_last_run_check|lzvn_encode_optimal_buffer_pareto|lzvn_encode_base.c|/^size_t lzvn_encode_optimal_buffer_pareto(/,/^}/s/if (last_run > (uint32_t)LZVN_ZOPT_BLOCK_SIZE)/if (0)/
 lzfse_encode_init_bad_status|lzfse_encode_init|lzfse_encode_base.c|/int lzfse_encode_init(lzfse_encoder_state \*s)/,/^}/s/return LZFSE_STATUS_OK;/return -99;/
 lzfse_encode_init_no_literal_zero|lzfse_encode_init|lzfse_encode_base.c|/int lzfse_encode_init(lzfse_encoder_state \*s)/,/^}/s/s->src_literal = 0;/s->src_literal = 1;/
 lzfse_encode_init_no_pending_zero|lzfse_encode_init|lzfse_encode_base.c|/int lzfse_encode_init(lzfse_encoder_state \*s)/,/^}/s/s->pending = NO_MATCH;/s->pending.length = 1;/
@@ -1057,6 +1079,7 @@ lzfse_finish_wrong_status|lzfse_encode_finish|lzfse_encode_base.c|/int lzfse_enc
 lzfse_finish_corrupt_dst|lzfse_encode_finish|lzfse_encode_base.c|/int lzfse_encode_finish(lzfse_encoder_state \*s)/,/^}/s/return LZFSE_STATUS_OK;/do { s->dst = s->dst_end + 1; return 0; } while (0);/
 lzfse_finish_corrupt_buf|lzfse_encode_finish|lzfse_encode_base.c|/int lzfse_encode_finish(lzfse_encoder_state \*s)/,/^}/s/return LZFSE_STATUS_OK;/do { s->dst_begin = NULL; return 0; } while (0);/
 write_uncompressed_block_no_size_check|write_uncompressed_block|crushlzfse.c|s/if (src_size + 12 > dst_size || src_size >= (size_t)INT32_MAX) return 0;/if (0) return 0;/
+write_uncompressed_block_null_src_copy|write_uncompressed_block|crushlzfse.c|s/if (src_size > 0) memcpy(p, src, src_size);.*/memcpy(p, src, src_size);/
 write_uncompressed_block_wrong_return|write_uncompressed_block|crushlzfse.c|s/return (size_t)(p - dst);/return (size_t)(p - dst) + 1;/
 write_uncompressed_block_dst_overflow|write_uncompressed_block|crushlzfse.c|s/p += src_size;/p += src_size + 1;/
 lzfse_chained_no_stats_clear|crushlzfse_encode_buffer_chained|crushlzfse.c|s/memset(stats, 0, sizeof \*stats);/\/\/ no stats clear/
@@ -1085,6 +1108,10 @@ crushlzfse_fast_skip_wrong_status|crushlzfse_fast_skip|lzfse_encode_base.c|/crus
 lzfse_encode_matches_wrong_status|lzfse_encode_matches|lzfse_encode_base.c|/static.*int lzfse_encode_matches(/,/^}/s/return LZFSE_STATUS_OK;/return -99;/
 lzfse_encode_matches_corrupt_dst|lzfse_encode_matches|lzfse_encode_base.c|/static.*int lzfse_encode_matches(/,/^}/s/return LZFSE_STATUS_OK;/do { s->dst = s->dst_end + 1; return 0; } while (0);/
 lzfse_encode_matches_corrupt_buf|lzfse_encode_matches|lzfse_encode_base.c|/static.*int lzfse_encode_matches(/,/^}/s/return LZFSE_STATUS_OK;/do { s->dst_begin = NULL; return 0; } while (0);/
+lzfse_copy_slot_drops_tail|lzfse_copy_slot|lzfse_encode_base.c|s/memcpy(&w1, (const char \*)src + 8, 4);/w1 = 0;/
+lzfse_match_extend_clamped_no_clamp|lzfse_match_extend_clamped|lzfse_internal.h|s/if (length > max_length) length = max_length;/;/
+lzfse_load2_reads_three|lzfse_load2|lzfse_internal.h|/LZFSE_INLINE uint16_t load2(/,/^}/s/((uint16_t)p\[1\] << 8)/((uint16_t)p[2] << 8)/
+lzfse_l_symbol_ladder_shifted|lzfse_l_symbol_ladder|lzfse_encode_tables.h|s/return l_sym_from_value\[value\];/return l_sym_from_value[value + 1];/
 lzfse_d_symbol_off_by_one|lzfse_encode_symbols|lzfse_encode_tables.h|s/return 4 \* n - 8 + ((x >> (n - 2)) \& 3);/return 4 * n - 7 + ((x >> (n - 2)) \& 3);/
 lzfse_encoder_offset_skips_state|lzfse_fast_encoder_entry|lzfse_fse.c|/^void fse_init_encoder_table(/,/^}/s/offset += f;/offset += f + 1;/
 lzfse_encoder_k_too_small|lzfse_fast_encoder_entry|lzfse_fse.c|/^void fse_init_encoder_table(/,/^}/s/__builtin_clz(f) - n_clz;/__builtin_clz(f) - n_clz - 1;/
@@ -1216,10 +1243,9 @@ zbm_encoder_metadata3_cost_too_large|zbm_encoder_metadata3_size|libzbitmap.c|s/n
 zbm_encoder_bmprot_wrong_shift|zbm_encoder_bmprot|libzbitmap.c|s/return (int)bmap->bitmap << 2 | (int)bmap->period_bytecnt;/return (int)bmap->bitmap << 3 | (int)bmap->period_bytecnt;/
 zbm_encoder_top_no_bar|zbm_encoder_top|libzbitmap.c|s/if(tops\[ZBM_BITMAP_COUNT - 1\].usecnt >= usecnt)/if(0)/
 zbm_encoder_top_bad_index|zbm_encoder_top|libzbitmap.c|s/state->usecnts\[tops\[i\].bmprot\] = 0;/state->usecnts[tops[i].bmprot + ZBM_POSSIBLE_BMPROTS] = 0;/
-zbm_single_chunk_no_dest_check|zbm_compress_single_chunk|libzbitmap.c|s/if(max_chunk_sz > state->dest_left)/if(0)/
-zbm_single_chunk_no_tie_fallback|zbm_compress_single_chunk|libzbitmap.c|s/if(!err && state->written >= max_chunk_sz)/if(0)/
-zbm_single_chunk_bad_header_len|zbm_compress_single_chunk|libzbitmap.c|s/decmp_hdr->len = zbm_u32_to_u24(state->written);/decmp_hdr->len = zbm_u32_to_u24(state->written - 1);/
-zbm_single_chunk_no_empty_guard|zbm_compress_single_chunk|libzbitmap.c|s/err = state->decmp_len ? build_chunk(state) : ZBM_CANT_COMPRESS;/err = build_chunk(state);/
+zbm_single_chunk_no_dest_check|zbm_compress_single_chunk_row|libzbitmap.c|s/if(max_chunk_sz > state->dest_left)/if(0)/
+zbm_single_chunk_bad_header_len|zbm_compress_single_chunk_row|libzbitmap.c|s/decmp_hdr->len = zbm_u32_to_u24(state->written);/decmp_hdr->len = zbm_u32_to_u24(state->written - 1);/
+zbm_single_chunk_no_empty_guard|zbm_compress_single_chunk_row|libzbitmap.c|s/err = state->decmp_len ? build_chunk(state) : ZBM_CANT_COMPRESS;/err = build_chunk(state);/
 zbm_encode_chunk_no_magic|crushlzbitmap_encode_chunk|libzbitmap.c|s/if(index == 0) {/if(0) {/
 zbm_encode_chunk_no_index_overflow|crushlzbitmap_encode_chunk|libzbitmap.c|s/if(offset >> CRUSHLZBITMAP_CHUNK_SIZE_BITS != index) {/if(0) {/
 zbm_encode_chunk_no_dest_advance|crushlzbitmap_encode_chunk|libzbitmap.c|s/state->prewritten += state->written;/state->prewritten += 0;/
@@ -1227,6 +1253,11 @@ zbm_encode_chunk_bad_scratch_check|crushlzbitmap_encode_chunk|libzbitmap.c|s/if(
 zbm_encode_buffer_no_dst_check|crushlzbitmap_encode_buffer|libzbitmap.c|s/if(!dst)/if(0)/
 zbm_encode_buffer_no_dest_advance|crushlzbitmap_encode_buffer|libzbitmap.c|s/state->prewritten += state->written;/state->prewritten += 0;/
 zbm_encode_buffer_bad_scratch_check|crushlzbitmap_encode_buffer|libzbitmap.c|s/if(scratch && scratch_size < crushlzbitmap_scratch_size(params))/if(0)/
+zbm_loop_no_dest_advance|zbm_compress_loop_row|libzbitmap.c|s/state->prewritten += state->written;/state->prewritten += 0;/
+zbm_loop_no_src_advance|zbm_compress_loop_row|libzbitmap.c|s/state->preread += state->decmp_len;/state->preread += 0;/
+zbm_carve_row2_overlap|zbm_carve_layout|libzbitmap.c|s/p += ZBM_ROW2_BYTES;/p += ZBM_ROW2_BYTES - 4;/
+zbm_carve_parent_past_end|zbm_carve_layout|libzbitmap.c|s/+ sizeof(uint8_t)  \* ZBM_MAX_BITMAP_COUNT \* n;/+ sizeof(uint8_t)  * ZBM_MAX_BITMAP_COUNT * (n - 1);/
+zbm_carve_beam_trace_short|zbm_carve_layout|libzbitmap.c|s/p += sizeof(\*state->beam_trace) \* ZBM_MAX_BITMAP_COUNT \*/p += sizeof(*state->beam_trace) * (ZBM_MAX_BITMAP_COUNT - 1) */
 zbm_number_no_meta2_check_neon|zbm_apply_bitmap_number_neon|libzbitmap.c|s/if(state->meta_2 >= state->src_end)/if(0)/
 zbm_number_selector_15_neon|zbm_apply_bitmap_number_neon|libzbitmap.c|s/if(bmp_num == 0xf)/if(0)/
 zbm_count_no_limit_neon|zbm_read_repetition_count_neon|libzbitmap.c|s/if(total > CRUSHLZBITMAP_CHUNK_SIZE \/ 8)/if(0)/

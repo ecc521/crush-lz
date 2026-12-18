@@ -12,6 +12,17 @@ import sys
 sys.dont_write_bytecode=True
 
 
+from rewrite_check import Rewrite
+HARNESS=('proof_trial_destination',)
+# Edits to the shipping literal writer: the row lookup is read through a
+# footprint model (same table row, plus geometry facts), and each tail bit
+# test is preceded by a call to a lemma (assigns nothing: consumed-bit budget).
+LITERAL_SUBS=[('zbm_pack_row[bmaps[i].bitmap]','proof_row(bmaps[i].bitmap, state->dest, room)'),
+              ('if(bm >> j & 1) *d++ = *s;','{ proof_literal_bit_step(bm, j); if(bm >> j & 1) *d++ = *s; }')]
+LITERAL_REWRITE=Rewrite('pack-row lookup through proof_row (returns the same row, adds geometry); lemma call before each '
+                        'tail bit test', subs=LITERAL_SUBS)
+
+
 def generate(source):
     from literal_totals import generate as generate_totals
     from wp_common import SPAN,protect_span
@@ -81,6 +92,7 @@ def generate(source):
      ensures \result==0 ==> state->src==state->src_end;
      ensures \result==0 ==> state->read==state->src_end-chunk_src;
      ensures \result!=0 ==> state->dest==\old(state->dest) && state->written==\old(state->written) && state->src==\old(state->src) && state->read==\old(state->read);
+     ensures \base_addr(state->dest)==\base_addr(\old(state->dest));
     */
     '''
     assert s[a:b].count('for(; i + 1 < cnt; ++i)')==1, 'bulk literal loop changed'
@@ -201,7 +213,8 @@ int main(void) {
 '''
     witness(output,runtime)
     witness(output,runtime,native=True)
-    verify('literal_writer',generate(source),output,functions,135)
+    verify('literal_writer',generate(source),output,functions,135,
+           harness_functions=HARNESS,transformed={'zbm_emit_literals':LITERAL_REWRITE})
     if args.mutants:
         variants=[
             ('missing_bulk_padding','if(total + 8 <= room)', 'if(total <= room)'),

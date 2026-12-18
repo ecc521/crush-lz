@@ -38,6 +38,10 @@ def generate(source,helper_source=None):
      requires 0<=state->bmp_cnt<=ZBM_MAX_BITMAP_COUNT;
      requires \forall integer q; 0<=q<state->bmp_cnt ==> state->bitmaps[q].period_bytecnt<=2;
      requires live_counts(&state->usecnts[0]);
+     requires \valid(state->dest) || \valid(state->dest-1);
+     requires \base_addr(state->dest)==\base_addr(state->dest_end);
+     requires 0<=state->dest_end-state->dest<=0x1000000000000;
+     requires \valid(state->dest+(0 .. state->dest_end-state->dest-1));
      assigns state->dest,state->dest_end \from state,state->dest,state->dest_end;
      assigns state->written,
      state->meta_scratch[0 .. ZBM_META_SCRATCH_SIZE-1],

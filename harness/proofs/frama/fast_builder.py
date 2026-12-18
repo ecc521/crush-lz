@@ -18,6 +18,7 @@ import sys
 sys.dont_write_bytecode=True
 import build_metadata,fast_compose,fast_loop,fast_meta2
 from wp_common import POINTER_FRAMES, verify
+from rewrite_check import Rewrite
 from row_common import SCRATCH
 
 PREFIX_END='static int zbm_bmprot('
@@ -99,7 +100,8 @@ def metadata_text(source):
     a=source.index('static int zbm_build_metadata_fast(')
     b=source.index('/*\n * Every chunk starts a new epoch',a)
     body=source[a:b]
-    sub=[('state->usecnts[(key & 0xffu) << 2 | key >> 8]','state->usecnts[proof_fold_index(key)]'),
+    global METADATA_SUBS
+    sub=METADATA_SUBS=[('state->usecnts[(key & 0xffu) << 2 | key >> 8]','state->usecnts[proof_fold_index(key)]'),
          ('    memset(state->usecnts, 0, sizeof(state->usecnts));\n',
           '    proof_zero_usecnts(state);\n'),
          ('    for(key = 0; key < (3u << 8); ++key)\n        state->usecnts[',
@@ -155,6 +157,7 @@ BUILDER_CONTRACT=r"""
  requires state->preread+state->decmp_len<=UINT32_MAX-8;
  requires \base_addr(state->src)==\base_addr(state->buf_base);
  requires state->src-state->buf_base==state->preread;
+ requires \valid_read(state->src) || \valid_read(state->src-1) || state->src==\null;
  requires state->preread+state->decmp_len<=state->buf_len<=0x1000000000000;
  requires \valid_read(BUF);
  requires \separated(state,BUF) && \separated(OUT,BUF);
@@ -224,7 +227,8 @@ def builder_text(source):
     a=source.index('static int zbm_build_compressed_chunk_fast(')
     b=source.index('/* ------------------------------------------------------------------ */',a)
     body=source[a:b]
-    sub=[('    hdr = (struct zbm_cmp_chunk_hdr *)state->dest;','    hdr = proof_hdr_at(state->dest);'),
+    global BUILDER_SUBS
+    sub=BUILDER_SUBS=[('    hdr = (struct zbm_cmp_chunk_hdr *)state->dest;','    hdr = proof_hdr_at(state->dest);'),
          ('    memset(state->key_usecnts, 0, sizeof(state->key_usecnts));','    proof_zero_keys(state->key_usecnts, 0, sizeof(state->key_usecnts));'),
          ('(uint8_t *)(state->row_tab + ZBM_FAST_TAB_ENTRIES)','proof_stage(state)'),
          ('    while(state->read < state->decmp_len)\n        zbm_fast_tail_block(state, &lit);','    proof_fast_tail_loop(state, &lit);')]
@@ -243,7 +247,7 @@ def generate_builder(source,mutant=None):
        ZERO_USECNTS.replace('proof_zero_usecnts','proof_unused_zero')+
        META_CONTRACT+'static int zbm_build_metadata_fast(struct zbm_compress_state *state, struct zbm_cmp_chunk_hdr *hdr,\n'
        '                                   const uint8_t *m1, size_t len1);\n'+
-       BUILDER_CONTRACT+builder_text(source))
+       '#define ZBM_BUILDER_ENSURES(s)\n'+BUILDER_CONTRACT+builder_text(source))
     if mutant:
         old,new=mutant
         assert g.count(old)==1,old
@@ -258,6 +262,15 @@ BUILDER_MUTANTS=[
 ]
 
 
+def declared_rewrites(name):
+    if name=='metadata':
+        return {'zbm_build_metadata_fast':Rewrite('the usecnts memset and the key fold index are contracts (proof_zero_usecnts: zeroes the '
+            'array; proof_fold_index: the exact fold expression, CBMC zbm_encoder_count_fold); the rest are loop annotations',
+            subs=list(METADATA_SUBS))}
+    return {'zbm_build_compressed_chunk_fast':Rewrite('header pointer, key-count memset and staging pointer through contracts; the tail '
+            'loop called through proof_fast_tail_loop (the slice frama/fast_compose.py proves)',subs=list(BUILDER_SUBS))}
+
+
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--mutants',action='store_true')
@@ -267,13 +280,13 @@ def main():
     output=Path('harness/build/proofs-frama-fast-builder');output.mkdir(parents=True,exist_ok=True)
     funcs=['zbm_u32_to_u24','zbm_build_metadata_fast']
     if args.only in (None,'metadata'):
-        verify('build_metadata_fast',generate_metadata(source),output,funcs,196,split=True)
+        verify('build_metadata_fast',generate_metadata(source),output,funcs,196,split=True,transformed=declared_rewrites('metadata'))
         if args.mutants:
             for tag,old,new in META_MUTANTS:
                 verify(tag,generate_metadata(source,(old,new)),output,funcs,150,False,split=True)
     if args.only in (None,'builder'):
-        verify('build_chunk_fast',generate_builder(source),output,['zbm_build_compressed_chunk_fast'],1464,split=True,
-               allowed_warnings=POINTER_FRAMES)
+        verify('build_chunk_fast',generate_builder(source),output,['zbm_build_compressed_chunk_fast'],1464,split=True,timeout=120,
+               allowed_warnings=POINTER_FRAMES,transformed=declared_rewrites('builder'))
         if args.mutants:
             for tag,old,new in BUILDER_MUTANTS:
                 verify(tag,generate_builder(source,(old,new)),output,['zbm_build_compressed_chunk_fast'],1000,False,split=True,

@@ -10,11 +10,29 @@
  * crushlzbitmap_scratch_size bytes, and a source position at a chunk
  * boundary or at the end. Every other scratch byte is left unconstrained,
  * which covers whatever earlier chunks left behind.
+ *
+ * With all four builders called the formula needs more than 14 GiB, so
+ * run.sh builds this file once per strategy: PROOF_STRATEGY fixes
+ * params.strategy and PROOF_BUILDER names the builder it selects (all four
+ * are replaced by their contracts, only that one is called). The four
+ * targets together cover every strategy zbm_validate_params accepts. The
+ * strategy to builder mapping of zbm_builder_for is checked against
+ * ZBM_BUILDER_OK at the call in zbm_compress_generic (the encode_chunk and
+ * encode_buffer targets), so it is not repeated here.
  */
+#ifdef PROOF_STRATEGY
+#define BUILDER_FOR(params) (PROOF_BUILDER)
+#else
+#define BUILDER_FOR(params) zbm_builder_for(params)
+#endif
+
 void harness(void)
 {
     crushlzbitmap_params params = nondet_params();
     __CPROVER_assume(zbm_validate_params(&params) == 0);
+#ifdef PROOF_STRATEGY
+    __CPROVER_assume(params.strategy == PROOF_STRATEGY);
+#endif
 
     size_t need = crushlzbitmap_scratch_size(&params);
     void *scratch = malloc(need);
@@ -51,7 +69,7 @@ void harness(void)
     uint32_t expected_decmp_len = MIN(state->src_left, (size_t)CRUSHLZBITMAP_CHUNK_SIZE);
     uint32_t max_chunk_sz = expected_decmp_len + sizeof(struct zbm_chunk_hdr);
 
-    int rc = zbm_compress_single_chunk(state, zbm_builder_for(&params));
+    int rc = zbm_compress_single_chunk(state, BUILDER_FOR(&params));
 
     if (rc == 0) {
         __CPROVER_assert(state->decmp_len == expected_decmp_len, "decmp_len matches expectation");
@@ -73,10 +91,18 @@ void harness(void)
     __CPROVER_assert(state->dp_recording == 0, "no chunk leaves the seeding pass on");
 
     _Bool raw = rc == 0 && state->written == max_chunk_sz;
+#if !defined(PROOF_STRATEGY) || PROOF_STRATEGY == 3
     PROOF_REACHABLE(rc == 0 && !raw && params.strategy == CRUSHLZBITMAP_STRATEGY_ROW, "row chunk compressed");
+#endif
+#if !defined(PROOF_STRATEGY) || PROOF_STRATEGY == 5
     PROOF_REACHABLE(rc == 0 && !raw && params.strategy == CRUSHLZBITMAP_STRATEGY_FAST, "fast chunk compressed");
+#endif
+#if !defined(PROOF_STRATEGY) || PROOF_STRATEGY == 2
     PROOF_REACHABLE(rc == 0 && !raw && params.strategy == CRUSHLZBITMAP_STRATEGY_DP, "dp chunk compressed");
+#endif
+#if !defined(PROOF_STRATEGY) || PROOF_STRATEGY == 4
     PROOF_REACHABLE(rc == 0 && !raw && params.strategy == CRUSHLZBITMAP_STRATEGY_BEAM, "beam chunk compressed");
+#endif
     PROOF_REACHABLE(raw && expected_decmp_len > 0, "chunk stored raw");
     PROOF_REACHABLE(rc == 0 && expected_decmp_len == 0 && preread > 0, "terminator after earlier chunks");
     PROOF_REACHABLE(rc == 0 && expected_decmp_len == CRUSHLZBITMAP_CHUNK_SIZE && preread > 0, "full chunk past the first");

@@ -12,6 +12,8 @@ import sys
 sys.dont_write_bytecode=True
 import top_values
 from wp_common import verify
+from rewrite_check import declared
+verify=declared(verify,('proof_count_key',),{'zbm_find_most_common_bitmaps':top_values.TOP_REWRITE})
 
 
 def generate(source):

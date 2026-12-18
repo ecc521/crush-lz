@@ -30,10 +30,10 @@ def generate(source, mutant=None):
         loop invariant *n_splits == \at(*n_splits, LoopEntry);
         loop invariant z->split_max_blocks == \at(z->split_max_blocks, Pre);
         loop invariant split_at == z->split_at;
-        loop invariant \valid(split_at + (0 .. z->split_max_blocks - 1));
-        loop invariant \separated(split_at + (0 .. z->split_max_blocks - 1), n_splits);
-        loop invariant \separated(split_at + (0 .. z->split_max_blocks - 1), z);
-        loop assigns i, split_at[0 .. \at(z->split_max_blocks, Pre) - 1];
+        loop invariant \valid(split_at + (0 .. z->split_max_blocks - 2));
+        loop invariant \separated(split_at + (0 .. z->split_max_blocks - 2), n_splits);
+        loop invariant \separated(split_at + (0 .. z->split_max_blocks - 2), z);
+        loop assigns i, split_at[0 .. \at(z->split_max_blocks, Pre) - 2];
         loop variant *n_splits - i;
     */
     for (int32_t i = 1; i < *n_splits; i++) {'''
@@ -47,10 +47,10 @@ def generate(source, mutant=None):
           loop invariant *n_splits == \at(*n_splits, LoopEntry);
           loop invariant z->split_max_blocks == \at(z->split_max_blocks, Pre);
           loop invariant split_at == z->split_at;
-          loop invariant \valid(split_at + (0 .. z->split_max_blocks - 1));
-          loop invariant \separated(split_at + (0 .. z->split_max_blocks - 1), n_splits);
-          loop invariant \separated(split_at + (0 .. z->split_max_blocks - 1), z);
-          loop assigns j, split_at[0 .. \at(z->split_max_blocks, Pre) - 1];
+          loop invariant \valid(split_at + (0 .. z->split_max_blocks - 2));
+          loop invariant \separated(split_at + (0 .. z->split_max_blocks - 2), n_splits);
+          loop invariant \separated(split_at + (0 .. z->split_max_blocks - 2), z);
+          loop assigns j, split_at[0 .. \at(z->split_max_blocks, Pre) - 2];
           loop variant j + 1;
       */
       while (j >= 0 && split_at[j] > v) { split_at[j + 1] = split_at[j]; j--; }'''
@@ -75,15 +75,15 @@ def generate(source, mutant=None):
     requires \valid(z->tuple_start_pos + (0 .. z->best_n_tuples));
     requires \valid_read(z->best_tup_L + (0 .. z->best_n_tuples - 1));
     requires \valid_read(z->best_tup_M + (0 .. z->best_n_tuples - 1));
-    requires \valid(z->split_at + (0 .. z->split_max_blocks - 1));
+    requires \valid(z->split_at + (0 .. (z->split_max_blocks > 2 ? z->split_max_blocks - 2 : 0)));
     requires \separated(z->tuple_start_pos + (0 .. z->best_n_tuples),
-                        z->split_at + (0 .. z->split_max_blocks - 1),
+                        z->split_at + (0 .. (z->split_max_blocks > 2 ? z->split_max_blocks - 2 : 0)),
                         z->best_tup_L + (0 .. z->best_n_tuples - 1),
                         z->best_tup_M + (0 .. z->best_n_tuples - 1),
                         n_splits, s, z);
     assigns *n_splits,
             z->tuple_start_pos[0 .. z->best_n_tuples],
-            z->split_at[0 .. z->split_max_blocks - 1];
+            z->split_at[0 .. z->split_max_blocks - 2];
     ensures 0 <= *n_splits < (z->split_max_blocks > 1 && z->best_n_tuples > 1 ? z->split_max_blocks : 2);
 */
 void lzfse_zopt_find_splits(lzfse_encoder_state *s, lzfse_zopt_scratch *z,
@@ -113,11 +113,11 @@ typedef struct {
 
 /*@ requires \valid(s) && \valid(z);
     requires max_blocks >= 1;
-    requires \valid(out + (0 .. max_blocks - 1));
+    requires \valid(out + (0 .. max_blocks - 2));
     requires \valid(n_out);
     requires 0 <= *n_out < max_blocks;
-    requires \separated(out + (0 .. max_blocks - 1), z, s, n_out);
-    assigns out[0 .. max_blocks - 1], *n_out;
+    requires \separated(out + (0 .. max_blocks - 2), z, s, n_out);
+    assigns out[0 .. max_blocks - 2], *n_out;
     ensures \old(*n_out) <= *n_out < max_blocks;
 */
 void split_recurse(lzfse_encoder_state *s, lzfse_zopt_scratch *z,

@@ -12,6 +12,8 @@ import sys
 sys.dont_write_bytecode=True
 import snapshot,score_trial
 from wp_common import verify
+from rewrite_check import declared
+verify=declared(verify,('proof_internal_snapshot','proof_internal_trial_restore'),snapshot.snapshot_rewrites(True))
 
 def generate(source):
  g=snapshot.generate(source)
@@ -91,7 +93,8 @@ def generate_trial(source):
  a=s.index('/* Arbitrary-byte bound from registered zbm_encoder_bmprot.')
  s=s[a:]
  pos=s.index('static size_t zbm_score_trial(');a=s.rfind('/*@',0,pos);b=s.index('\n',pos)
- g+=r'/*@ predicate live_counts{L}(zbm_usecnt_t *counts)= \forall integer k; 0<=k<ZBM_POSSIBLE_BMPROTS && k%4==3 ==> counts[k]==0; */'+'\n'+s[a:pos]+s[pos:b].replace('static size_t ','size_t ',1)+';\n'
+ g+=r'''/*@ predicate live_counts{L}(zbm_usecnt_t *counts)= \forall integer k; 0<=k<ZBM_POSSIBLE_BMPROTS && k%4==3 ==> counts[k]==0;
+ predicate proof_table_ok{L}(uint8_t *tbl)= \forall integer k; 0<=k<ZBM_POSSIBLE_BMPROTS ==> tbl[k]<=14; */'''+'\n'+s[a:pos]+s[pos:b].replace('static size_t ','size_t ',1)+';\n'
  g+=r'''
  /*@ requires \valid(state);
   requires 0<=data_bytes<=CRUSHLZBITMAP_MAX_CHUNK_SIZE;
@@ -99,6 +102,10 @@ def generate_trial(source):
   requires \forall integer q; 0<=q<state->bmp_cnt ==> state->bitmaps[q].period_bytecnt<=2;
   requires \forall integer q; 0<=q<ZBM_POSSIBLE_BMPROTS ==> state->usecnts[q]<=state->bmp_cnt;
   requires \forall integer q; 0<=q<ZBM_POSSIBLE_BMPROTS && q%4==3 ==> state->usecnts[q]==0;
+  requires \valid(state->dest) || \valid(state->dest-1);
+  requires \base_addr(state->dest)==\base_addr(state->dest_end);
+  requires 0<=state->dest_end-state->dest<=0x1000000000000;
+  requires \valid(state->dest+(0 .. state->dest_end-state->dest-1));
   assigns *state;
   ensures state->bmp_cnt==\old(state->bmp_cnt);
   ensures \forall integer q; 0<=q<state->bmp_cnt ==> state->bitmaps[q].bitmap==\old(state->bitmaps[q].bitmap) && state->bitmaps[q].period_bytecnt==\old(state->bitmaps[q].period_bytecnt) && state->periods[q]==\old(state->periods[q]);

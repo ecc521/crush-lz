@@ -75,6 +75,9 @@ UNENFORCED_DISPATCH = {}
 OPEN_TARGETS = {
     'emit_literal_exact': 'does not complete within 48 GiB; the contract is enforced by '
                           'frama/lzvn_literal.py (bridged)',
+    'crushlzbitmap_encode_buffer': 'killed in propositional reduction at 12 and 15 GiB (the zbm_compress_generic '
+                                   'loop contract, checked per strategy by zbm_compress_loop_row and _fast; '
+                                   'crushlzbitmap_encode_chunk, which shares everything else, passes)',
 }
 
 # Passing targets whose replaced callees use proof-interface contracts rather
@@ -102,21 +105,25 @@ EXTERNAL_PROOFS = {
     'lzfse_decode_literals_bmi2': ('lzfse_literals_native.py', 'BMI2 literal hot loop clone, token-identical to baseline (simd/check_bmi2_clone.py); verified via frama/lzfse_literals_native.py and frama/lzfse_frame_step_bridge.py'),
     'lzfse_decode_lmd_baseline': ('lzfse_lmd_native.py', 'baseline LMD hot loop; verified via frama/lzfse_lmd_native.py and frama/lzfse_frame_step_bridge.py'),
     'lzfse_decode_lmd_bmi2': ('lzfse_lmd_native.py', 'BMI2 LMD hot loop clone, token-identical to baseline (simd/check_bmi2_clone.py); verified via frama/lzfse_lmd_native.py and frama/lzfse_frame_step_bridge.py'),
-    'crushlzfse_encode_base_fast_impl': ('lzfse_fast_loop.py', 'shipping LZFSE fast loop across all 14 modes (99/99 goals, progress mutant rejected); depends on crushlzfse_fast_find and emitter contracts'),
-    'crushlzfse_encode_base_lazy_hw': ('lzfse_lazy_loop.py', 'shipping LZFSE lazy loop across all lookahead modes (0..2) and hash widths (1..32) (234/234 goals, progress mutant rejected); depends on crushlzfse_lazy_search, crushlzfse_fast_emit, and backend literal contracts'),
+    'crushlzfse_encode_base_fast_impl': ('lzfse_fast_loop.py', 'shipping LZFSE fast loop across all 14 modes on the real encoder state (every field and block array): 137 obligations; keeps the block invariant, the output range and the buffer fields; depends on crushlzfse_fast_find, crushlzfse_fast_index_match and crushlzfse_fast_skip (CBMC contracts, matched by review) and crushlzfse_fast_emit (same ACSL text, frama/lzfse_fast_emit.py); mutants are trial only (no refutation)'),
+    'crushlzfse_encode_base_lazy_hw': ('lzfse_lazy_loop.py', 'shipping LZFSE lazy loop across all lookahead modes (0..2) and hash widths (1..32) on the real encoder state (323/323 obligations, 276 goals); depends on crushlzfse_lazy_search, crushlzfse_fast_emit, and backend literal contracts.'),
     'lzfse_push_lmd': ('lzfse_push_lmd.py', 'shipping LZFSE push_lmd bounds, match and literal counting, and wide copy loop (107/107 obligations, 3/3 mutants rejected; L or M nonzero is required, and lzfse_push_match checks it); proves memory safety, termination, and state preservation'),
-    'lzvn_pareto_total_cost': ('lzvn_pareto_total_cost.py', 'shipping LZVN Pareto total cost minimum search and bounds (40/40 goals, 3/3 mutants rejected); proves memory safety, termination, minimum property, and bounded cost'),
-    'lzvn_zopt_commit': ('lzvn_zopt_commit.py', 'shipping LZVN optimal tuple commit loop (106/106 goals, 3/3 mutants rejected); proves spatial memory safety, loop variant termination, and output bounds under emit contracts'),
+    'lzvn_pareto_total_cost': ('lzvn_pareto_total_cost.py', 'shipping LZVN Pareto total cost minimum search (73 goals, 4/4 mutants rejected); proves memory safety, termination, the minimum property and a result in [-1, 1,000,000] with no assumption on the DP table; the wrapper proof_pareto_total_cost_cbmc_contract proves the translated CBMC contract'),
+    'lzvn_zopt_commit': ('lzvn_zopt_commit.py', 'shipping LZVN optimal tuple commit loop (197 goals, 7/7 mutants rejected); the CBMC contract translated clause by clause is the proved contract; the loop checks every tuple (run within end_pos, distance in [1, 65535], match emit() can encode) so nothing is assumed of the DP output; proves memory safety, termination and the output bound under the translated emit/emit_literal contracts'),
     'lzfse_zopt_find_splits': ('lzfse_zopt_find_splits.py', 'shipping LZFSE optimal split point search and insertion sort (155/155 goals, 3/3 mutants rejected); proves spatial memory safety, loop variant termination, and bounded splits'),
-    'lzvn_zopt_build_candidates': ('lzvn_zopt_build_candidates.py', 'shipping LZVN candidate search and stride loop (889/889 goals, 3/3 mutants rejected); proves spatial memory safety, loop variant termination, struct field preservation, and candidate count bounds'),
+    'lzvn_zopt_build_candidates': ('lzvn_zopt_build_candidates.py', 'shipping LZVN candidate search and stride loop (3/3 mutants rejected); proves spatial memory safety, loop variant termination, struct field preservation and candidate count bounds; the wrapper proof_build_candidates_cbmc_contract proves the translated CBMC contract (footprint only: the count bound is not in it); bt_insert_find keeps a hand-written contract with no proof'),
     'lzfse_zopt_build_candidates': ('lzfse_zopt_build_candidates.py', 'shipping LZFSE candidate search and stride loop (637/637 goals, 3/3 mutants rejected); proves spatial memory safety, loop variant termination, state preservation, and candidate count bounds'),
     'lzfse_zopt_commit': ('lzfse_zopt_commit.py', 'shipping LZFSE optimal tuple commit loop (294/294 goals, 3/3 mutants rejected); proves spatial memory safety, loop variant termination, and output bounds under backend match/literal contracts'),
     'lzvn_pareto_insert': ('lzvn_pareto_insert.py', 'shipping LZVN Pareto row insertion (731/731 obligations, row-shift mutant rejected); proves memory safety, the result slot, the in-row and cross-row frame, and the ghost-slot frame; the wrapper proof_pareto_insert_cbmc_contract proves the translated CBMC contract'),
     'lzvn_pareto_relax_match': ('lzvn_pareto_relax.py', 'shipping LZVN Pareto match relaxation (423/423 obligations, window-past-end mutant rejected); proves memory safety, the front invariant at a ghost slot, landing-row counts within capacity, and counts only growing, with insert under its proved contract'),
     'lzvn_literal_prefix_cost': ('lzvn_dp_helpers.py', 'shipping literal cost and tail (closed form lit_cost/lit_tail, tail-four mutant rejected); the literal step lemma bounds one-byte growth'),
     'lzvn_rep_extend': ('lzvn_dp_helpers.py', 'shipping repeat-distance cache and extension (cache stays sound, result within max_len, unchecked-hit mutant rejected); match_extend under its CBMC contract'),
-    'lzvn_pareto_run_dp': ('lzvn_pareto_run_dp.py', 'shipping LZVN Pareto DP dispatch across k2, k4, k6, and generic (246/246 goals, 3/3 mutants rejected); proves spatial memory safety, separation, return code, and tuple bounds'),
-    'run_dp_range': ('lzfse_run_dp_range.py', 'shipping LZFSE run_dp_range dispatch, tuple bounds, and backtracking reconstruction (229/229 goals, 3/3 mutants rejected); proves spatial memory safety, loop variant termination, return code, and tuple bounds'),
+    'lzvn_pareto_run_dp': ('lzvn_pareto_run_dp.py', 'shipping LZVN Pareto DP dispatch across k2, k4, k6, and generic (242 goals, 3/3 mutants rejected); proves spatial memory safety, separation, the return code and the tuple count bound OF THE DISPATCHER against hand-written contracts of the four bodies, which have no proof (the forward pass is open, COVERAGE.md); not bridged'),
+    'run_dp_range': ('lzfse_run_dp_range.py', 'NOT the shipping body: a hand-written model of the iteration loop with stubbed callees; the script fails the extraction gate and has no goal lock, so its earlier 229/229 claim is not reproducible and it is registered as in-progress. The shipping DP is split into zopt_seed_costs_greedy (frama/lzfse_zopt_seed_greedy.py, proved on the shipping text), zopt_dp_forward and zopt_backtrack (frama/lzfse_zopt_dp_forward.py, frama/lzfse_zopt_backtrack.py, partial) and a shell; the shell proof (frama/lzfse_run_dp_range_shell.py) does not parse yet'),
+    'zbm_build_compressed_chunk_row': ('row_chunk.py', 'shipping row builder body (the Frama-C script owns the goal count); the CBMC contract is the ACSL contract plus the trusted layout extras of frama/zbm_builder_bridge.py'),
+    'zbm_build_compressed_chunk_fast': ('fast_builder.py', 'shipping fast builder body (the Frama-C script owns the goal count); the CBMC contract is the ACSL contract plus the trusted layout extras of frama/zbm_builder_bridge.py'),
+    'zbm_build_compressed_chunk_dp': ('dp.py', 'shipping DP builder body (the Frama-C script owns the goal count); the CBMC contract is the ACSL contract plus the trusted layout extras of frama/zbm_builder_bridge.py'),
+    'zbm_build_compressed_chunk_beam': ('beam.py', 'shipping beam builder body (the Frama-C script owns the goal count); the CBMC contract is the ACSL contract plus the trusted layout extras of frama/zbm_builder_bridge.py'),
 }
 
 
@@ -124,12 +131,17 @@ EXTERNAL_PROOFS = {
 # contract by a machine-checked bridge (script that proves one implies the
 # other). Any other entry is matched by review only and fails --strict.
 BRIDGED = {
+    **{f'zbm_build_compressed_chunk_{n}': f'frama/zbm_builder_bridge.py: proof_{n}_cbmc_contract wrapper (the proving script\'s own generated program with the body cut)'
+       for n in ('row', 'fast', 'dp', 'beam')},
     'lzvn_decode': 'frama/lzvn_decode_native.py: lzvn_decode_cbmc_contract wrapper',
     'emit_literal': 'frama/lzvn_literal.py: proof_emit_literal_cbmc_contract wrapper',
     'emit': 'frama/lzvn_match.py: proof_emit_cbmc_contract wrapper',
     'lzvn_encode_greedy_wide': 'frama/lzvn_greedy_loop.py: proof_greedy_wide_cbmc_contract wrapper',
     'lzvn_encode_fast_impl': 'frama/lzvn_fast_loop.py: proof_fast_impl_cbmc_contract wrapper',
     'lzvn_pareto_insert': 'frama/lzvn_pareto_insert.py: proof_pareto_insert_cbmc_contract wrapper',
+    'lzvn_pareto_total_cost': 'frama/lzvn_pareto_total_cost.py: proof_pareto_total_cost_cbmc_contract wrapper',
+    'lzvn_zopt_commit': 'frama/lzvn_zopt_commit.py: the translated CBMC contract is the proved contract',
+    'lzvn_zopt_build_candidates': 'frama/lzvn_zopt_build_candidates.py: proof_build_candidates_cbmc_contract wrapper',
     'lzfse_decode_literals_baseline': 'frama/lzfse_contract_bridge.py, frama/lzfse_frame_step_bridge.py',
     'lzfse_decode_literals_bmi2': 'frama/lzfse_frame_step_bridge.py on the token-identical baseline (simd/check_bmi2_clone.py)',
     'lzfse_decode_lmd_baseline': 'frama/lzfse_contract_bridge.py, frama/lzfse_frame_step_bridge.py',
@@ -153,6 +165,11 @@ WP_PROVED = {
     'lzfse_fast_encoder_table': 'lzfse_fast_encoder_table.py',
     'lzfse_fast_encode': 'lzfse_fast_encoder_table.py',
     'lzfse_table_search': 'lzfse_table_search.py',
+    'crushlzfse_fast_emit': 'lzfse_fast_emit.py',
+    'zbm_build_compressed_chunk_row': 'row_chunk.py',
+    'zbm_build_compressed_chunk_fast': 'fast_builder.py',
+    'zbm_build_compressed_chunk_dp': 'dp.py',
+    'zbm_build_compressed_chunk_beam': 'beam.py',
 }
 _LIT = ('lzfse_literals_native.py', 'lzfse_literals_native32.py')
 WP_MODELS = {
@@ -208,10 +225,15 @@ WP_MODELS = {
                                           'lzfse_encode_v1_freq_table enforces the same requires, frame and ensures on the shipping writer'),
     (_EM, 'proof_encode_v1_state'): ('proof_encode_v1_state', None,
                                      'lzfse_encode_v1_state enforces the same requires and 32-byte frame on the shipping writer'),
+    **{('zbm_builder_bridge.py', f): (f, None, f'the proving script\'s own contract text with the body cut; the body is proved by frama/{WP_PROVED[f]}')
+       for f in ('zbm_build_compressed_chunk_row', 'zbm_build_compressed_chunk_fast',
+                 'zbm_build_compressed_chunk_dp', 'zbm_build_compressed_chunk_beam')},
     **{(s, f): (f, None, f'same ACSL text, proved on the shipping body by frama/{WP_PROVED[f]}')
        for s, f in ((_EM, 'fse_normalize_freq'), (_EM, 'lzfse_fast_encoder_table'),
                     (_EM, 'lzfse_fast_encode'), (_EM, 'lzfse_table_search'),
-                    (_TS, 'lzfse_fast_encoder_table'))},
+                    (_TS, 'lzfse_fast_encoder_table'),
+                    ('lzfse_fast_loop.py', 'crushlzfse_fast_emit'),
+                    ('lzfse_lazy_loop.py', 'crushlzfse_fast_emit'))},
 }
 
 

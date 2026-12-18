@@ -9,6 +9,8 @@ import sys
 sys.dont_write_bytecode=True
 import output_frame
 from wp_common import verify
+from rewrite_check import declared
+verify=declared(verify,('proof_byte_frame',))
 MODEL=r'''
 /* All byte writes permitted by a standard memcpy/memmove write frame. */
 /*@ requires 0<=n<=ZBM_MAX_BITMAP_COUNT;

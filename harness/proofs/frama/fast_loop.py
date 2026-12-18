@@ -19,7 +19,8 @@ import argparse
 import re
 import sys
 sys.dont_write_bytecode=True
-from wp_common import POINTER_FRAMES, verify
+from wp_common import POINTER_FRAMES, verify, function_body
+from rewrite_check import Rewrite
 
 
 LIT='(*litp)+(0 .. state->decmp_len-state->read+7)'
@@ -41,7 +42,7 @@ CONTRACT=r'''
  requires state->preread+state->decmp_len<=UINT32_MAX;
  requires \base_addr(state->src)==\base_addr(state->buf_base);
  requires state->src-state->buf_base==state->preread+state->read;
- requires state->preread+state->decmp_len<=state->buf_len<=0x1000000000000;
+ requires 1<=state->buf_len && state->preread+state->decmp_len<=state->buf_len<=0x1000000000000;
  requires \valid_read(BUF);
  requires \valid(LIT);
  requires \valid(M1);
@@ -179,6 +180,94 @@ __m128i proof_row_vec(uint32_t bm);
 '''
 
 
+# Declared rewrites (checked by wp_common against the shipping text).
+# Replacements of the loop's pure helpers and the pair store by contracts
+# the CBMC targets enforce (see the script's HELPERS).
+LOOP_SUBS=[('memcpy(kp, &pair, sizeof(pair));','proof_store_pair(kp, &pair, sizeof(pair));'),
+           ('(uint32_t)zbm_popcount8_table[bm] << 20','proof_seed(proof_pc8(bm))'),
+           ('(best & 0xffffu) ? best & 0xffffu : per','proof_low16(best) ? proof_low16(best) : per'),
+           ('zbm_popcount8_table[bm]','proof_pc8(bm)')]
+CLAMPS=[('dist - 8u <= band ? dist : 8u','proof_clamp(dist, band)'),
+        ('mru0 - 8u <= band ? mru0 : 8u','proof_clamp(mru0, band)'),
+        ('mru1 - 8u <= band ? mru1 : 8u','proof_clamp(mru1, band)')]
+SEARCH_START='const uint64_t needle = zbm_load_u64(src);'
+SEARCH_END='} { const uint32_t key = bm | pbc << 8;'
+STEP_START='zbm_fast_blk blk;'
+STEP_END='} read += (uint32_t)(src - src0);'
+
+
+def rewrites(variant,windows=(1,2,4,8)):
+    out={}
+    for w in windows:
+        search_call=(f'struct proof_srch r = proof_search_w{w}({SEARCH_CALL}); bm = r.bm; pbc = r.pbc; m1 += r.pbc; '
+                     'mru0 = r.mru0; mru1 = r.mru1; per = r.per; fails = r.fails; skip_off = r.skip_off; ')
+        step_call=(f'struct proof_step r = proof_step_w{w}({STEP_CALL}); per = r.per; mru0 = r.mru0; mru1 = r.mru1; '
+                   'fails = r.fails; skip_off = r.skip_off; m1 += r.m1adv; d += r.dadv; ')
+        src='zbm_fast_loop_w'
+        out[f'proof_search_w{w}']=Rewrite(
+            f'the searched-block branch of zbm_fast_loop_w (window count {w}) as its own function over copies of the '
+            'loop locals, returning the values it changes; the W dispatch selects that arm and the three candidate '
+            'clamps, the score seed, the distance field and the popcount table are replaced by pure contracts enforced '
+            'by CBMC targets',
+            source=src,piece=(SEARCH_START,SEARCH_END),
+            before=f'{{ const int W = {w}; uint32_t pbc = 0; {{',
+            after='} { struct proof_srch r = { bm, pbc, mru0, mru1, per, fails, skip_off }; return r; } }',
+            subs=[(
+                'if(W == 1) { dd[3] = 8u; best = zbm_fast_score(src, needle, dd, 4, best); } '
+                'else if(W == 2) { best = zbm_fast_score(src, needle, dd, 4, best); } '
+                'else { dd[W + 2] = dd[W]; dd[W + 3] = dd[W + 1]; best = zbm_fast_score(src, needle, dd, W + 2, best); }',
+                {1:'dd[3] = 8u; best = zbm_fast_score(src, needle, dd, 4, best);',
+                 2:'best = zbm_fast_score(src, needle, dd, 4, best);'}.get(w,
+                 'dd[W + 2] = dd[W]; dd[W + 3] = dd[W + 1]; best = zbm_fast_score(src, needle, dd, W + 2, best);'),
+            )]+LOOP_SUBS+CLAMPS,optional=True)
+        out[f'proof_step_w{w}']=Rewrite(
+            f'the per-block step of zbm_fast_loop_w (window count {w}) as its own function over copies of the loop '
+            'locals, with the search branch called through proof_search_w; the pair store, key and popcount are '
+            'replaced by contracts enforced by CBMC targets',
+            source=src,piece=(STEP_START,STEP_END),
+            before='{ uint8_t *const d0 = d, *const m10 = m1; {',
+            after='} { struct proof_step r = { per, mru0, mru1, fails, skip_off, (uint32_t)(m1 - m10), (uint32_t)(d - d0) }; return r; } }',
+            subs=[('cut',SEARCH_START,SEARCH_END,search_call)]+LOOP_SUBS+
+                 [('const uint32_t key = bm | pbc << 8;','const uint32_t key = proof_pair_key(bm, pbc);')],optional=True)
+        out[f'proof_fast_loop_w{w}']=Rewrite(
+            f'zbm_fast_loop_w with W bound to {w} (the always_inline wrapper compiles to this) and the per-block step '
+            'called through proof_step_w',
+            source=src,piece=(None,None),before=f'{{ const int W = {w};',after='}',
+            subs=[('cut',STEP_START,STEP_END,step_call)])
+        out[f'zbm_fast_loop_w{w}']=Rewrite(
+            f'the noinline wrapper macro for window count {w}, calling the proof instance of zbm_fast_loop_w',
+            macro=('ZBM_FAST_LOOP',str(w)),
+            subs=[('zbm_fast_loop_w(state, litp, m1p, w);','proof_fast_loop_w##w(state, litp, m1p);')])
+    return out
+
+
+def branch_select(variant,name):
+    def select(text):
+        a=text.find('#if ZBM_FAST_NEON\ntypedef uint8x8_t zbm_fast_blk;')
+        if a<0:
+            return None
+        region=text[a:text.index('#endif',a)]
+        neon_start=region.index('typedef uint8x8_t zbm_fast_blk;')
+        sse_start=region.index('#elif defined(__SSE4_1__)')
+        port_start=region.index('#else\n')
+        part={'neon':region[neon_start:sse_start],'sse':region[region.index('\n',sse_start)+1:port_start],
+              'portable':region[port_start+len('#else\n'):]}[variant]
+        return function_body(part,name)
+    return select
+
+
+def native_rewrites(variant):
+    rename=[(r'\b(v[a-z0-9_]+)\(',r'P_\1(','re')] if variant=='neon' else []
+    probe={'neon':[('vld1_u8(bits)','proof_bits()')],'sse':[],'portable':[]}[variant]
+    pack={'neon':[('vld1q_u8(zbm_pack_row[bm])','proof_row_vec(bm)')],
+          'sse':[('_mm_loadl_epi64((const __m128i *)(const void *)zbm_pack_row[bm])','proof_row_vec(bm)')],
+          'portable':[('zbm_pack8(d, blk, zbm_pack_row[bm]);','proof_pack_row(d, blk, bm);')]}[variant]
+    return {'zbm_fast_probe':Rewrite(f'the {variant} probe; NEON intrinsics are renamed to their portable-type contracts',
+                                    select=branch_select(variant,'zbm_fast_probe'),subs=probe+rename),
+            'zbm_fast_pack':Rewrite(f'the {variant} pack; the row load and 8-byte store are replaced by footprint-exact contracts',
+                                   select=branch_select(variant,'zbm_fast_pack'),subs=pack+rename)}
+
+
 def branch_text(source,variant):
     a=source.index('#if ZBM_FAST_NEON\ntypedef uint8x8_t zbm_fast_blk;')
     b=source.index('#endif',a)
@@ -253,6 +342,28 @@ def split_search(body,w):
         # A mutant may remove a clamp; the unmutated source has all three.
         assert inner.count(old)<=1,old
         inner=inner.replace(old,new)
+    wbranch=(
+        '            if(W == 1) {\n'
+        '                dd[3] = 8u;\n'
+        '                best = zbm_fast_score(src, needle, dd, 4, best);\n'
+        '            } else if(W == 2) {\n'
+        '                best = zbm_fast_score(src, needle, dd, 4, best);\n'
+        '            } else {\n'
+        '                dd[W + 2] = dd[W];\n'
+        '                dd[W + 3] = dd[W + 1];\n'
+        '                best = zbm_fast_score(src, needle, dd, W + 2, best);\n'
+        '            }\n'
+    )
+    assert inner.count(wbranch)==1
+    warm={
+        1:'            dd[3] = 8u;\n            best = zbm_fast_score(src, needle, dd, 4, best);\n',
+        2:'            best = zbm_fast_score(src, needle, dd, 4, best);\n',
+    }.get(w,(
+        '            dd[W + 2] = dd[W];\n'
+        '            dd[W + 3] = dd[W + 1];\n'
+        '            best = zbm_fast_score(src, needle, dd, W + 2, best);\n'
+    ))
+    inner=inner.replace(wbranch,warm)
     wloop='            for(j = 0; j < W; ++j) {'
     assert inner.count(wloop)==1
     inner=inner.replace(wloop,r"""            /*@ loop invariant 0<=j<=W;
@@ -346,6 +457,11 @@ def loop_body(source,w):
         body=body.replace(old,new)
     body=split_search(body,w)
     body=split_step(body,w)
+    body=body.replace('    end = src + 8 * (size_t)nblocks;\n',
+                      '    /*@ assert nblocks<=(decmp_len>=read+8 ? (decmp_len-read)/8 : 0); */\n'
+                      '    /*@ assert 0<=8*nblocks<=decmp_len-read && 8*(size_t)nblocks==8*nblocks; */\n'
+                      '    /*@ assert nblocks==0 || \\valid_read(state->buf_base+(pos0+8*(size_t)nblocks-1)); */\n'
+                      '    end = src + 8 * (size_t)nblocks;\n')
     main='    for(; src < end; src += 8, ++kp) {'
     assert body.count(main)==1
     inv=r'''    /*@ loop invariant src0<=src<=end && (src-src0)%8==0;
@@ -407,7 +523,8 @@ def generate(source,variant,mutant=None,windows=(1,2,4,8)):
     old='zbm_fast_loop_w(state, litp, m1p, w);'
     assert tail.count(old)==1
     tail=tail.replace(old,'proof_fast_loop_w##w(state, litp, m1p);')
-    decl=''.join(CONTRACT+f'static void zbm_fast_loop_w{w}(struct zbm_compress_state *state, uint8_t **litp, uint8_t **m1p);\n'
+    decl=''.join(CONTRACT+f'static void proof_fast_loop_w{w}(struct zbm_compress_state *state, uint8_t **litp, uint8_t **m1p);\n'
+                 +CONTRACT+f'static void zbm_fast_loop_w{w}(struct zbm_compress_state *state, uint8_t **litp, uint8_t **m1p);\n'
                  for w in (1,2,4,8))
     disp='static void zbm_fast_loop(struct zbm_compress_state *state, uint8_t **litp, uint8_t **m1p)\n{'
     assert tail.count(disp)==1
@@ -442,17 +559,17 @@ def main():
     args=parser.parse_args()
     source=Path('crates/lzbitmap/csrc/libzbitmap.c').read_text()
     output=Path('harness/build/proofs-frama-fast-loop');output.mkdir(parents=True,exist_ok=True)
-    verify('popcount_table',generate_pc8(source),output,['proof_pc8'],2,extra_args=('-wp-init-const',))
+    verify('popcount_table',generate_pc8(source),output,['proof_pc8'],2,extra_args=('-wp-init-const',),harness_functions=('proof_pc8',))
     extra=()
     if args.windows:
         funcs=['zbm_fast_probe','zbm_fast_pack']+[f'{f}{w}' for w in args.windows for f in ('proof_search_w','proof_step_w','proof_fast_loop_w')]
         for variant in args.variant or ('portable',):
             verify('debug_'+variant,generate(source,variant,windows=args.windows),output,funcs,1,split=True,extra_args=extra,
-                   allowed_warnings=POINTER_FRAMES)
+                   allowed_warnings=POINTER_FRAMES,transformed={**rewrites(variant,args.windows),**native_rewrites(variant)})
         return
     for variant in args.variant or ('portable','neon','sse'):
         verify('fast_loop_'+variant,generate(source,variant),output,FUNCTIONS,MINIMUM[variant],split=True,extra_args=extra,
-               allowed_warnings=POINTER_FRAMES)
+               allowed_warnings=POINTER_FRAMES,transformed={**rewrites(variant),**native_rewrites(variant)})
     if args.mutants:
         for tag,old,new in MUTANTS:
             verify(tag,generate(source,'portable',(old,new)),output,FUNCTIONS,1000,False,split=True,extra_args=extra,

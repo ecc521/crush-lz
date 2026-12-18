@@ -11,14 +11,22 @@ import argparse
 import sys
 sys.dont_write_bytecode=True
 from wp_common import verify
+from rewrite_check import Rewrite, declared
+
+# The only edit is a local that remembers where the literal cursor started,
+# for the loop annotation (a ghost-style read-only bookkeeping variable).
+TAIL_REWRITE=Rewrite(
+    'adds a local `start` holding the initial literal cursor, read only by loop annotations',
+    subs=[('++state->bmp_cnt;','++state->bmp_cnt; uint8_t *start=*litp;')])
+verify=declared(verify,(),{'zbm_fast_tail_block':TAIL_REWRITE})
 
 
 def generate(source):
     prefix=source[:source.index('static int zbm_bmprot(')]
     a=source.index('static uint8_t zbm_period_floor_bitmap(');b=source.index('/* Which lanes of a full block',a)
     g=prefix+r'''
-    /*@ requires period>=8; requires 1<=size<=8;
-     assigns \nothing; ensures \result==bitmap;
+    /*@ requires 1<=size<=8;
+     assigns \nothing; ensures period>=8 ==> \result==bitmap;
     */
     '''+source[a:b]
     a=source.index('static void zbm_fast_tail_block(');b=source.index('/*\n * Every block\'s bitmap number',a)

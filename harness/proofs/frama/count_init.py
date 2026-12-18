@@ -10,6 +10,18 @@ import argparse
 import sys
 sys.dont_write_bytecode=True
 from wp_common import verify
+from rewrite_check import Rewrite
+
+# Each proof function is a contiguous slice of a shipping function, in a
+# wrapper that declares the locals the slice uses.
+ROW_SLICE=Rewrite('slice of zbm_decide_chunk_row from its first statement to the index rebuild',
+                  source='zbm_decide_chunk_row',piece=(None,'zbm_row_prepare_index(state, chunk_start);'),
+                  before='{',after='}')
+FAST_SLICE=Rewrite('slice of zbm_build_metadata_fast: the count reset and fold, with a call to the exact-expression '
+                   'contract proof_fold_index (assigns nothing) on each key',
+                   source='zbm_build_metadata_fast',
+                   piece=('memset(state->usecnts, 0, sizeof(state->usecnts));','zbm_find_most_common_bitmaps(state);'),
+                   before='{ unsigned key;',after='} }',subs=[('for(key = 0; key < (3u << 8); ++key)','for(key = 0; key < (3u << 8); ++key) { unsigned proof_index=proof_fold_index(key); (void)proof_index;')])
 
 
 def generate(source):
@@ -94,7 +106,8 @@ def main():
     output.mkdir(parents=True,exist_ok=True)
     def prove(name,text,tag,expected=True):
         g,functions,minimum=generate(text)[name]
-        verify(tag,g,output,functions,minimum if expected or name=='fast' else 20,expected,split=True)
+        verify(tag,g,output,functions,minimum if expected or name=='fast' else 20,expected,split=True,
+               transformed={'proof_row_init':ROW_SLICE} if name=='row' else {'proof_fast_count_fold':FAST_SLICE})
     prove('row',source,'row_count_init')
     prove('fast',source,'fast_count_fold')
     if args.mutants:

@@ -10,6 +10,13 @@ import argparse
 import sys
 sys.dont_write_bytecode=True
 from wp_common import verify
+from rewrite_check import declared, Rewrite
+TOP_REWRITE=Rewrite('two calls to contracted helpers that assign nothing (proof_count_key: the key arithmetic facts; '
+                    'proof_low_bits: bmprot & 3 facts), inserted before existing statements',
+                    subs=[('if(usecnt == 0) continue;','if(usecnt == 0) continue; proof_count_key(state->usecnts,bmprot);'),
+                          ('state->top_bitmaps[i].period_bytecnt = (uint8_t)(tops[i].bmprot & 3);',
+                           'proof_low_bits(tops[i].bmprot); state->top_bitmaps[i].period_bytecnt = (uint8_t)(tops[i].bmprot & 3);')])
+verify=declared(verify,('proof_count_key', 'proof_shift'),{'zbm_find_most_common_bitmaps':TOP_REWRITE})
 
 
 def generate(source):
@@ -122,8 +129,11 @@ def generate(source):
     g=prefix+models+body
     return g
 
+# The extra element in the first requires only lets WP accept the one-past
+# pointer &tops[i + 1] when i is the last index (the real caller's local array
+# makes it a valid one-past pointer; no element is read or written there).
 SHIFT = r'''
-/*@ requires \valid(tops+(0 .. ZBM_BITMAP_COUNT-1));
+/*@ requires \valid(tops+(0 .. ZBM_BITMAP_COUNT));
  requires 0<=i<ZBM_BITMAP_COUNT;
  requires 0<=q<ZBM_BITMAP_COUNT;
  requires \forall integer j; 0<=j<ZBM_BITMAP_COUNT ==> top_key(tops[j].bmprot);

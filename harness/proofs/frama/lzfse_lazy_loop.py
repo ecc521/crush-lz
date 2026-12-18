@@ -6,6 +6,7 @@ import sys
 sys.dont_write_bytecode = True
 from wp_common import verify
 import re
+import lzfse_fast_emit
 
 
 # Proves shift_right_8: Bit-Shift rewrites a constant shift as a division.
@@ -42,9 +43,9 @@ def generate(source):
         loop invariant 4 <= ml;
         loop invariant start + ml <= s->src_end - 8;
         loop assigns step, ip, ml, start, ref,
-                     hist_pos[0 .. (((1<<hash_bits)*hash_width)-1)],
-                     hist_tag[0 .. (((1<<hash_bits)*hash_width) + 16 - 1)],
-                     hist_cursor[0 .. ((1<<hash_bits)-1)];
+                     hist_pos[0 .. (((1<< (32 - hash_shift))*hash_width)-1)],
+                     hist_tag[0 .. (((1<< (32 - hash_shift))*hash_width) + 16 - 1)],
+                     hist_cursor[0 .. ((1<< (32 - hash_shift))-1)];
         loop variant ilimit - ip;
     */
 ''' + inner_lookahead, 1)
@@ -53,6 +54,8 @@ def generate(source):
     assert body.count(inner_back) == 1
     body = body.replace(inner_back, r'''
     /*@ loop invariant anchor <= start;
+        loop invariant start <= \at(start, LoopEntry);
+        loop invariant 4 <= ml;
         loop invariant 0 <= ref;
         loop invariant loop_entry_ip + 4 <= start + ml;
         loop invariant start - ref == \at(start - ref, LoopEntry);
@@ -69,25 +72,43 @@ def generate(source):
         loop invariant p <= lim || p == ip + 1;
         loop invariant 0 <= p <= s->src_end;
         loop assigns p,
-                     hist_pos[0 .. (((1<<hash_bits)*hash_width)-1)],
-                     hist_tag[0 .. (((1<<hash_bits)*hash_width) + 16 - 1)],
-                     hist_cursor[0 .. ((1<<hash_bits)-1)];
+                     hist_pos[0 .. (((1<< (32 - hash_shift))*hash_width)-1)],
+                     hist_tag[0 .. (((1<< (32 - hash_shift))*hash_width) + 16 - 1)],
+                     hist_cursor[0 .. ((1<< (32 - hash_shift))-1)];
         loop variant (lim > p ? lim - p : 0);
     */
 ''' + inner_insert, 1)
 
     loop = '  while (ip < ilimit) {'
     assert body.count(loop) == 1
+    before_emit = '    rep = (uint32_t)(start - ref);'
+    assert body.count(before_emit) == 1
+    body = body.replace(before_emit, r'''
+    /*@ assert 4 <= ml; */
+    /*@ assert start + ml <= s->src_end - 8; */
+    /*@ assert start + 16 <= s->src_end; */
+''' + before_emit, 1)
+
     body = body.replace(loop, r'''
   /*@ loop invariant \valid(s);
+      loop invariant SRC_OK(s);
+      loop invariant DST_OK(s);
+      loop invariant AUX_OK(s);
+      loop invariant BLOCK_COUNTS(s);
+      loop invariant BLOCK_VALUES(s);
+      loop invariant DST_IN_RANGE(s);
       loop invariant 0 <= s->src_literal <= s->src_end;
       loop invariant 1 <= ip <= s->src_end + 300;
       loop invariant s->src_literal <= ip;
       loop invariant rep <= s->src_literal;
-      loop assigns ip, rep, s->src_literal,
-                   hist_pos[0 .. (((1<<hash_bits)*hash_width)-1)],
-                   hist_tag[0 .. (((1<<hash_bits)*hash_width) + 16 - 1)],
-                   hist_cursor[0 .. ((1<<hash_bits)-1)];
+      loop assigns ip, rep, s->src_literal, s->dst, s->src_encode_i, s->src_encode_end,
+                   s->n_matches, s->n_literals,
+                   s->l_values[0 .. LZFSE_MATCHES_PER_BLOCK - 1], s->m_values[0 .. LZFSE_MATCHES_PER_BLOCK - 1],
+                   s->d_values[0 .. LZFSE_MATCHES_PER_BLOCK - 1], s->literals[0 .. LZFSE_LITERALS_PER_BLOCK - 1],
+                   s->dst_begin[0 .. DST_LEN(s) - 1], s->lmd_stats[0 .. LZFSE_LMD_STATS_WORDS - 1],
+                   hist_pos[0 .. (((1<< (32 - hash_shift))*hash_width)-1)],
+                   hist_tag[0 .. (((1<< (32 - hash_shift))*hash_width) + 16 - 1)],
+                   hist_cursor[0 .. ((1<< (32 - hash_shift))-1)];
       loop variant s->src_end + 300 - ip;
   */
 ''' + loop, 1)
@@ -96,27 +117,31 @@ def generate(source):
 /*@ lemma shift_right_8: \forall integer x; 0 <= x <= 65536 ==> (x >> 8) == x / 256; */
 
 /*@ requires \valid(s);
-    requires 0 <= s->src_end <= 65536;
-    requires 0 <= s->src_literal <= s->src_encode_i;
-    requires s->src_encode_i <= s->src_end;
+    requires SRC_OK(s) && DST_OK(s) && AUX_OK(s) && BLOCK_OK(s) && DST_IN_RANGE(s);
+    requires s->src_end <= 65536;
+    requires s->src_literal <= s->src_encode_i <= s->src_end;
     requires 10 <= hash_bits <= 16;
     requires 1 <= hash_width <= 32;
     requires 0 <= lookahead <= 2;
-    requires \valid_read(s->src + (0 .. s->src_end-1));
     requires s->src_end == 0 ==> s->src == \null || \object_pointer(s->src);
     requires \valid(hist_pos + (0 .. (((1<<hash_bits)*hash_width)-1)));
     requires \valid(hist_tag + (0 .. (((1<<hash_bits)*hash_width) + 16 - 1)));
     requires \valid(hist_cursor + (0 .. ((1<<hash_bits)-1)));
-    requires \separated(s, s->src + (0 .. s->src_end-1),
-                        hist_pos + (0 .. (((1<<hash_bits)*hash_width)-1)),
-                        hist_tag + (0 .. (((1<<hash_bits)*hash_width) + 16 - 1)),
-                        hist_cursor + (0 .. ((1<<hash_bits)-1)));
-    assigns s->src_encode_i, s->src_literal,
+    requires \separated(s, hist_pos + (0 .. (((1<<hash_bits)*hash_width)-1)));
+    requires \separated(s, hist_tag + (0 .. (((1<<hash_bits)*hash_width) + 16 - 1)));
+    requires \separated(s, hist_cursor + (0 .. ((1<<hash_bits)-1)));
+    assigns s->src_encode_i, s->src_literal, s->dst, s->src_encode_i, s->src_encode_end,
+            s->n_matches, s->n_literals,
+            s->l_values[0 .. LZFSE_MATCHES_PER_BLOCK - 1], s->m_values[0 .. LZFSE_MATCHES_PER_BLOCK - 1],
+            s->d_values[0 .. LZFSE_MATCHES_PER_BLOCK - 1], s->literals[0 .. LZFSE_LITERALS_PER_BLOCK - 1],
+            s->dst_begin[0 .. DST_LEN(s) - 1], s->lmd_stats[0 .. LZFSE_LMD_STATS_WORDS - 1],
             hist_pos[0 .. (((1<<hash_bits)*hash_width)-1)],
             hist_tag[0 .. (((1<<hash_bits)*hash_width) + 16 - 1)],
             hist_cursor[0 .. ((1<<hash_bits)-1)];
     ensures \result == 0 || \result == -2;
     ensures 0 <= s->src_literal <= s->src_end;
+    ensures DST_IN_RANGE(s);
+    ensures BLOCK_OK(s);
 */
 LZFSE_INLINE int crushlzfse_encode_base_lazy_hw(''', 1)
 
@@ -124,18 +149,7 @@ LZFSE_INLINE int crushlzfse_encode_base_lazy_hw(''', 1)
 #include <stdint.h>
 #include <stddef.h>
 #include <limits.h>
-#define LZFSE_INLINE static
-#define LZFSE_STATUS_OK 0
-#define LZFSE_STATUS_DST_FULL -2
-#define LZFSE_ENCODE_MAX_L_VALUE 315
-typedef int64_t lzfse_offset;
-
-typedef struct {
-  const uint8_t *src;
-  lzfse_offset src_end;
-  lzfse_offset src_literal;
-  lzfse_offset src_encode_i;
-} lzfse_encoder_state;
+''' + lzfse_fast_emit.HEADER.replace('#define LZFSE_INLINE static inline', '#define LZFSE_INLINE static') + r'''
 
 /*@ requires \valid_read(ptr + (0 .. 3));
     assigns \nothing;
@@ -182,47 +196,45 @@ uint32_t crushlzfse_lazy_score(uint32_t len, uint32_t dist, uint32_t rep);
 void crushlzfse_lazy_insert(const uint8_t *src, lzfse_offset pos, int hash_shift, int hash_width,
                             int32_t *hist_pos, uint8_t *hist_tag, uint16_t *hist_cursor);
 
-/*@ requires 0 <= L;
-    requires \valid(s);
-    assigns s->src_literal;
-    ensures \result == 0 || \result == -2;
-    ensures \result == 0 ==> s->src_literal == \old(s->src_literal) + L;
-    ensures \old(s->src_literal) <= s->src_literal <= s->src_end;
-*/
-int lzfse_backend_literals(lzfse_encoder_state *s, lzfse_offset L);
-
-/*@ requires 0 <= anchor <= start && anchor == s->src_literal && start - anchor <= 0xffffffff;
-    requires start + ml <= s->src_end - 8;
-    requires 1 <= rep && rep <= 262139 && 0 <= start - (lzfse_offset)rep;
-    requires \valid(s);
-    assigns s->src_literal;
-    ensures \result == 0 || \result == -2;
-    ensures \result == 0 ==> s->src_literal == start + ml;
-    ensures 0 <= s->src_literal <= s->src_end;
-*/
-int crushlzfse_fast_emit(lzfse_encoder_state *s, lzfse_offset anchor, lzfse_offset start,
-                         uint32_t ml, uint32_t rep);
+''' + lzfse_fast_emit.CONTRACT + r'''
+int crushlzfse_fast_emit(lzfse_encoder_state *s, lzfse_offset anchor, lzfse_offset mpos,
+                         uint32_t len, uint32_t d);
 ''' + body
+
+
+# The callee contracts frame s->dst without a from clause (lzfse_fast_emit.py).
+WARNINGS = [
+    r"\[wp:pedantic-assigns\] [^\n]+:\d+: Warning: \n"
+    r"  No \\from specification for assigned pointer 's->dst'\.\n"
+    r"  Callers assumptions might be imprecise\."
+]
 
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument('--mutants', action='store_true')
+    parser.add_argument('--trial-mutants', action='store_true')
     args = parser.parse_args()
     root = Path(__file__).resolve().parents[3]
     source = (root / 'crates/crushlzfse/csrc/lzfse_encode_base.c').read_text()
     output = root / 'harness/build/proofs-frama-lzfse-lazy-loop'
     output.mkdir(parents=True, exist_ok=True)
     verify('lazy_loop', generate(source), output, ['crushlzfse_encode_base_lazy_hw'], 20,
-           split=False, extra_args=BITSHIFT)
-    if args.mutants:
+           split=False, timeout=60, extra_args=BITSHIFT, allowed_warnings=WARNINGS)
+    if args.trial_mutants:
         old = 'ip += ((ip - anchor) >> 8) + 1;'
-        assert source.count(old) == 1
+        emit = 'if (crushlzfse_fast_emit(s, anchor, start, ml, rep) != LZFSE_STATUS_OK) goto fail;'
         generated = generate(source)
-        assert generated.count(old) == 1
-        verify('lazy_no_progress', generated.replace(old, ';'),
-               output, ['crushlzfse_encode_base_lazy_hw'], 10, False,
-               split=False, timeout=5, parallelism=2, extra_args=BITSHIFT)
+        assert generated.count(old) == 1 and generated.count(emit) == 1
+        mutants = {
+            'lazy_no_progress': generated.replace(old, ';'),
+            'lazy_emit_status_ignored': generated.replace(emit, 'crushlzfse_fast_emit(s, anchor, start, ml, rep);'),
+            'lazy_corrupt_block': generated.replace(emit, emit + ' s->n_literals = LZFSE_LITERALS_PER_BLOCK;'),
+            'lazy_corrupt_value': generated.replace(emit, emit + ' s->m_values[0] = 2360;'),
+            'lazy_corrupt_dst': generated.replace(emit, emit + ' s->dst = s->dst_end + 1;'),
+        }
+        for name, text in mutants.items():
+            verify(name, text, output, ['crushlzfse_encode_base_lazy_hw'], 10, False,
+                   split=False, timeout=5, parallelism=2, extra_args=BITSHIFT, allowed_warnings=WARNINGS)
 
 
 if __name__ == '__main__':

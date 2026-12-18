@@ -11,6 +11,24 @@ import argparse
 import sys
 sys.dont_write_bytecode=True
 from wp_common import verify
+from rewrite_check import Rewrite, declared
+
+
+def snapshot_rewrites(active=False):
+    """The three memcpy calls of each snapshot function become typed footprint
+    models (copy only the declared array extent); with `active`, the models
+    also take the active bitmap count that restricts their value guarantee."""
+    out={}
+    for function,dst,src in (('save','snap','state'),('restore','state','snap')):
+        subs=[]
+        for field,name in (('bitmaps','bmaps'),('periods','periods'),('usecnts','counts')):
+            extra=f', {src}->bmp_cnt' if active and name!='counts' else ''
+            subs.append((f'memcpy({dst}->{field}, {src}->{field}, sizeof(state->{field}));',
+                         f'proof_copy_{name}({dst}->{field}, {src}->{field}, sizeof(state->{field}){extra});'))
+        out['zbm_snapshot_'+function]=Rewrite(
+            'each memcpy of an array of the state becomes a call to a model that has the same footprint '
+            '(and, with an active count, a value guarantee); no other statement changes',subs=subs)
+    return out
 
 
 def generate(source):
@@ -38,7 +56,8 @@ def generate(source):
      requires \separated(state->bitmaps+(0 .. ZBM_MAX_BITMAP_COUNT-1),
  state->periods+(0 .. ZBM_MAX_BITMAP_COUNT-1),state->usecnts+(0 .. ZBM_POSSIBLE_BMPROTS-1),
  &state->bmp_cnt,snap);
-     assigns *snap;
+     assigns snap->bitmaps[0 .. ZBM_MAX_BITMAP_COUNT-1],snap->periods[0 .. ZBM_MAX_BITMAP_COUNT-1],
+     snap->usecnts[0 .. ZBM_POSSIBLE_BMPROTS-1],snap->bmp_cnt;
      ensures snap->bmp_cnt==state->bmp_cnt;
     */
     """,
@@ -64,6 +83,7 @@ def main():
     output=Path('harness/build/proofs-frama-snapshot')
     output.mkdir(parents=True,exist_ok=True)
     functions=['zbm_snapshot_save','zbm_snapshot_restore']
+    verify=declared(__import__('wp_common').verify,(),snapshot_rewrites())
     verify('snapshot',generate(source),output,functions,46,split=True)
     if args.mutants:
         a=source.index('static void zbm_snapshot_save(')

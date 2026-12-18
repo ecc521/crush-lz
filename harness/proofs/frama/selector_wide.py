@@ -10,6 +10,25 @@ import sys
 sys.dont_write_bytecode = True
 
 
+from rewrite_check import Rewrite, declared
+# Edits to the shipping selector writer: a counter of the nibbles emitted so
+# far, read only by the loop invariant.
+EMITTED=[('uint8_t *end;','uint8_t *end; int proof_emitted=0;'),
+         ('i += 16;','proof_emitted += 16; i += 16;'),
+         ('if(repeat <= 3) {','if(repeat <= 3) { proof_emitted += repeat;'),
+         ('} else { zbm_write_nibble','} else { proof_emitted += 3+(repeat-4)/15; zbm_write_nibble')]
+WIDE_REWRITE=Rewrite('adds a nibble counter `proof_emitted`, updated beside each nibble write and read only by annotations',
+                     subs=EMITTED)
+WIDE_BEFORE='{\n    struct zbm_nybl_out out;\n    uint8_t *end;\n    int proof_emitted=0;\n\n'
+WIDE_PIECE=Rewrite('proves the wide-capacity body (omits the tight-overflow check unreachable under (bmp_cnt+1)/2 <= room) and adds nibble counter `proof_emitted`',
+                   source='zbm_write_metadata_3',
+                   piece=('out.addr = state->dest;', None),
+                   before=WIDE_BEFORE,
+                   after='}',
+                   subs=EMITTED[1:])
+HARNESS=('proof_trial_destination',)
+
+
 def generate(source):
     s=source
     a=s.index('static int zbm_write_metadata_3(')
@@ -189,6 +208,17 @@ def generate(source):
     return protect_span(prefix+models+body,s,span=selector_span)
 
 
+def generate_wide(source):
+    g = generate(source)
+    overflow = (
+        '    if((state->bmp_cnt + 1) / 2 > state->dest_end - state->dest &&\n'
+        '       zbm_metadata_3_bytes(state) > state->dest_end - state->dest)\n'
+        '        return ZBM_CANT_COMPRESS;\n\n'
+    )
+    assert g.count(overflow) == 1
+    return g.replace(overflow, '', 1)
+
+
 def main():
     import argparse
     import concurrent.futures
@@ -201,8 +231,9 @@ def main():
     output.mkdir(parents=True, exist_ok=True)
 
     def prove(name, text, expected=True):
-        verify(name, generate(text), output,
-               ['zbm_write_metadata_3', 'proof_trial_destination'], 150, expected)
+        verify(name, generate_wide(text), output,
+               ['zbm_write_metadata_3', 'proof_trial_destination'], 150, expected,
+               harness_functions=HARNESS, transformed={'zbm_write_metadata_3': WIDE_PIECE})
 
     runtime = r'''#include <assert.h>
 #include <stdio.h>

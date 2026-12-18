@@ -77,7 +77,37 @@ declare it:
   (normally named `proof_*` or `bridge_*`).
 - `transformed={name: 'reason, and the script check that validates the
   transform'}`: shipping code rewritten for WP, such as the computed-goto
-  dispatch in `lzvn_decode_native.py`.
+  dispatch in `lzvn_decode_native.py`. A string value is only a note: the
+  script has to validate the rewrite itself.
+- `transformed={name: rewrite_check.Rewrite(...)}`: shipping code that the
+  script edits, with the edits declared and **checked here**. The gate cuts
+  the shipping body out of `crates/*/csrc` (optionally a piece of it), applies
+  the listed edits to its normalized text and requires the result to equal
+  the generated body exactly, so an edit the script does not declare, or one
+  that stopped matching after the shipping text changed, fails the gate. The
+  evidence records each function's source, piece and edits. Edit kinds:
+  literal `(old, new)` pairs, regexes (`(pattern, repl, 're')`), `cut`
+  (a region moved into its own function and replaced by the call), `pre`
+  (a callable for preprocessor branch selection), `select` (the body from a
+  per-branch definition) and `macro` (a function defined by a shipping macro,
+  checked as the macro text plus its invocation). Scripts that build their text
+  with a chain of replacements record those replacements (`sub()` in
+  `beam.py`, `dp.py`, `row_chunk.py`, `row_generic.py`, `row_loop.py`) so
+  the declared edits are the ones the script performs. Comments, and so ACSL
+  annotations and ghost code, are invisible to the comparison.
+
+What an edit may be, and why it is not a different program: an annotation
+(a comment); a local read only by annotations (a prefix-sum array filled by
+a helper that assigns only that array); a call to a contracted helper that
+assigns nothing (an arithmetic fact, a lemma); a pure expression replaced by
+a contracted function whose contract is checked elsewhere (the CBMC
+`zbm_encoder_*` and `zbm_row_*` targets); a library call (`memcpy`,
+`memset`) replaced by a footprint model; an intrinsic renamed to its
+portable-type contract; a constant bound (`W`, `ways`, `la`, `rec`) as the
+always-inline wrapper compiles; and a region moved into its own function
+called by contract. The contracts a rewrite relies on are assumptions of
+that proof; each enforcing proof is named in the edit's `reason`, and a
+contract with no enforcing proof is listed in COVERAGE.md.
 
 The classification is recorded in `extraction`. Mutants skip this gate.
 

@@ -15,6 +15,7 @@ import re
 import sys
 sys.dont_write_bytecode=True
 from wp_common import verify
+from rewrite_check import Rewrite
 
 PC8=r'''/*@ requires bm<=255; assigns \nothing; ensures 0<=\result<=8; */
 static uint32_t proof_pc8(uint32_t bm);
@@ -212,6 +213,30 @@ MUTANTS=[
      'n8 = _mm_packus_epi16(n, n);'),
 ]
 
+def rewrite_for(variant):
+    subs=[('int i = 0, t;','int i = 0, t; uint8_t *const d2_0 = d2;')]
+    if variant=='neon':
+        subs+=[('vld1q_u16((const uint16_t *)(const void *)(bmaps + i))','proof_ld_keys(bmaps + i)'),
+               ('ZBM_V8U8(1, 2, 4, 8, 16, 32, 64, (char)128)','proof_bits()'),
+               ('vld1q_u8(zbm_pack_row[mask])','proof_row_vec(mask)')]
+    if variant=='sse':
+        subs+=[('_mm_loadu_si128((const __m128i *)(const void *)(bmaps + i))','proof_ld_keys(bmaps + i)'),
+               ('_mm_storel_epi64((__m128i *)(void *)(nums + i), n8)','proof_storel(nums + i, n8)'),
+               ('_mm_storel_epi64((__m128i *)(void *)d2,','proof_storel(d2,'),
+               ('_mm_loadl_epi64((const __m128i *)(const void *)zbm_pack_row[mask])','proof_row_vec(mask)')]
+    if variant!='portable':
+        subs+=[('zbm_popcount8_table[mask]','proof_pc8(mask)')]
+    if variant=='neon':
+        subs+=[('vst1_u8(nums + i, n8);','vst1_nums(nums, i, n8);'),(r'\b(v[a-z0-9_]+)\(',r'P_\1(','re')]
+    if variant=='sse':
+        subs+=[('proof_storel(nums + i, n8);','proof_store_nums(nums, i, n8);')]
+    return Rewrite(
+        f'{variant} branch chosen by the preprocessor, as the build selects it; its intrinsics are replaced by contracted '
+        'functions (architecture contracts, listed in the script) and the unaligned vector loads/stores and table reads '
+        'by footprint-exact models; a local d2_0 remembers the start of area 2 for annotations',
+        pre=lambda body: select_branch(body,variant),subs=subs)
+
+
 MINIMUM={'portable':47,'neon':220,'sse':220}
 
 
@@ -222,7 +247,8 @@ def main():
     source=Path('crates/lzbitmap/csrc/libzbitmap.c').read_text()
     output=Path('harness/build/proofs-frama-fast-meta2');output.mkdir(parents=True,exist_ok=True)
     for variant in ('portable','neon','sse'):
-        verify('fast_meta2_'+variant,generate(source,variant),output,['zbm_fast_nums_meta2'],MINIMUM[variant],split=True)
+        verify('fast_meta2_'+variant,generate(source,variant),output,['zbm_fast_nums_meta2'],MINIMUM[variant],split=True,
+               transformed={'zbm_fast_nums_meta2':rewrite_for(variant)})
     if args.mutants:
         for variant,tag,old,new in MUTANTS:
             verify(tag,generate(source,variant,(old,new)),output,['zbm_fast_nums_meta2'],30,False,split=True)

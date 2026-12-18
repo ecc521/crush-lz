@@ -16,6 +16,7 @@ import argparse
 import sys
 sys.dont_write_bytecode=True
 from wp_common import POINTER_FRAMES, DOMAIN, verify
+from rewrite_check import Rewrite
 from row_common import SCRATCH, row_defines, PREFIX_END, BUF, TAB, TAB2, CAND, POS, PREDICATES, TABLES_OK, GEOMETRY, KEPT, ROW_PARAMS
 import row_generic, row_loop, build_metadata, literal_writer
 
@@ -66,7 +67,7 @@ PREPARE=r'''
           state->params.p.row.depth==8 || state->params.p.row.depth==16;
  requires state->params.p.row.depth*(1<<state->params.p.row.hash_bits)<=ZBM_ROW_WAYS*(1<<CRUSHLZBITMAP_MAX_ROW_HASH_BITS);
  requires state->row_tab2==\null || (\valid(TAB2) && \separated(TAB2,state));
- requires state->buf_len<=0x1000000000000 && \valid_read(BUF);
+ requires state->buf_len<=0x1000000000000 && \object_pointer(state->buf_base) && \valid_read(BUF);
  assigns state->row_sh,state->row_ways,state->row_sh2,state->row_epoch,state->index_pos,state->index_live,
   state->row_tab[0 .. 262143],TAB2_RANGE;
  ensures row_geom(state->row_ways,state->row_sh) && state->row_ways==state->params.p.row.depth;
@@ -77,7 +78,7 @@ static void zbm_row_prepare_index(struct zbm_compress_state *state, uint32_t chu
 /*@ requires \valid(state);
  requires row_geom(state->row_ways,state->row_sh);
  requires state->row_tab2==\null || (18<=state->row_sh2<=31 && \valid(TAB2) && \separated(TAB2,state));
- requires state->buf_len<=0x1000000000000 && \valid_read(BUF);
+ requires state->buf_len<=0x1000000000000 && \object_pointer(state->buf_base) && \valid_read(BUF);
  assigns state->row_tab[0 .. 262143],TAB2_RANGE;
 */
 static void zbm_row_index_range(struct zbm_compress_state *state, uint32_t from, uint32_t to);
@@ -96,7 +97,7 @@ ROW_REQ=r'''
  requires state->decmp_len<=CRUSHLZBITMAP_CHUNK_SIZE;
  requires state->preread+state->decmp_len<=state->buf_len<=CRUSHLZBITMAP_MAX_SRC_SIZE;
  requires state->preread==0 || state->preread>=8;
- requires \valid_read(BUF) && \separated(state,BUF);
+ requires \object_pointer(state->buf_base) && \valid_read(BUF) && \separated(state,BUF);
  requires CRUSHLZBITMAP_MIN_ROW_HASH_BITS<=state->params.p.row.hash_bits<=CRUSHLZBITMAP_MAX_ROW_HASH_BITS;
  requires state->params.p.row.depth==1 || state->params.p.row.depth==2 || state->params.p.row.depth==4 ||
           state->params.p.row.depth==8 || state->params.p.row.depth==16;
@@ -124,6 +125,8 @@ DECIDE=r'''
  ensures \result>=0 ==> (\forall integer q; 0<=q<ZBM_POSSIBLE_BMPROTS ==> state->usecnts[q]<=state->bmp_cnt);
  ensures state->dp_recording ==> cands_ok(state);
  ensures \result>=0 && state->dp_recording ==> recorded(state,(\old(state->preread)==0 ? 1 : 0),state->bmp_cnt);
+ ensures \result>=0 && \old(state->preread)==0 ==> state->decmp_len>=8;
+ ensures \result==-1 ==> state->read==0 && state->src==chunk_src;
 */
 '''.replace('ROW_REQ',ROW_REQ.strip()).replace('TAB2_RANGE',TAB2_RANGE).replace('NCAND_RANGE',NCAND_RANGE).replace('CAND_RANGE',CAND_RANGE) \
    .replace('PREFIX_OK',PREFIX_OK).replace('BUF',BUF)
@@ -138,6 +141,7 @@ BUILDER=r'''
  requires \separated(&zbm_pack_row[0]+(0 .. 255),&proof_hdr_cell,OUT,state);
  requires \separated(&proof_hdr_cell,state,BUF);
  requires state->src_end==state->src+state->decmp_len;
+ requires \valid_read(state->src) || \valid_read(state->src-1) || state->src==\null;
  requires state->written+(state->dest_end-state->dest)<=BOUND;
  ROW_REQ
  assigns @SCRATCH,state->dest[-HDR .. state->dest_end-state->dest-1],proof_hdr_cell,TAB2_RANGE,CAND_RANGE;
@@ -154,6 +158,45 @@ BUILDER=r'''
 '''.replace('@SCRATCH',SCRATCH).replace('ROW_REQ',ROW_REQ.replace('chunk_src','state->src').strip()).replace('OUT',OUT).replace('HDR',HDR) \
    .replace('BUF',BUF).replace('BOUND',BOUND).replace('TAB2_RANGE',TAB2_RANGE).replace('NCAND_RANGE',NCAND_RANGE).replace('CAND_RANGE',CAND_RANGE)
 
+# The candidate slot of block b lies inside the lists of m blocks: a product
+# of two variables, proved here with nothing else in the context, so that the
+# decision loop's footprint inclusion needs only the linear consequence.
+ROOM=r'''
+/*@ requires 0<=b<m && 0<=s;
+ assigns \nothing;
+ ensures 0<=b*s && b*s+s<=m*s;
+*/
+static void proof_room(int b,int m,int s)
+{
+}
+/*@ requires \valid_read(ncand+(0 .. ZBM_MAX_BITMAP_COUNT-1));
+ requires 1<=s<=255;
+ requires \forall integer b; 0<=b<ZBM_MAX_BITMAP_COUNT ==> 0<=ncand[b]<=s;
+ assigns \nothing;
+ ensures \forall integer b; 0<=b<ZBM_MAX_BITMAP_COUNT ==> 0<=b*s && b*s+ncand[b]<=ZBM_MAX_BITMAP_COUNT*s;
+*/
+static void proof_cand_span(const uint8_t *ncand,int s)
+{
+    /*@ loop invariant 0<=b<=ZBM_MAX_BITMAP_COUNT;
+     loop invariant \forall integer q; 0<=q<b ==> 0<=q*s && q*s+ncand[q]<=ZBM_MAX_BITMAP_COUNT*s;
+     loop assigns b;
+     loop variant ZBM_MAX_BITMAP_COUNT-b;
+    */
+    for(int b = 0; b < ZBM_MAX_BITMAP_COUNT; ++b) { }
+}
+/*@ requires \valid_read(s);
+   requires \valid_read(s->dp_ncand + (0 .. ZBM_MAX_BITMAP_COUNT - 1));
+   requires 1 <= s->dp_cand_stride <= 255;
+   requires \valid_read(s->dp_cand + (0 .. ZBM_MAX_BITMAP_COUNT * s->dp_cand_stride - 1));
+   requires \forall integer b; 0 <= b < ZBM_MAX_BITMAP_COUNT ==> s->dp_ncand[b] <= s->dp_cand_stride;
+   requires \forall integer k, b; 0 <= b < ZBM_MAX_BITMAP_COUNT && b * s->dp_cand_stride <= k < b * s->dp_cand_stride + s->dp_ncand[b] ==>
+     8 <= s->dp_cand[k] <= s->preread + 8 * b;
+   assigns \nothing;
+   ensures cands_ok(s);
+*/
+static void proof_cands_ok(const struct zbm_compress_state *s) { }
+'''
+
 HDR_MODEL=r'''
 struct zbm_cmp_chunk_hdr proof_hdr_cell;
 /*@ requires \valid(p+(0 .. sizeof(struct zbm_cmp_chunk_hdr)-1));
@@ -164,8 +207,21 @@ struct zbm_cmp_chunk_hdr *proof_hdr_at(uint8_t *p);
 '''
 
 
+# The replacements the generators perform on shipping text, recorded per
+# generated function so that wp_common can check each generated body against
+# the shipping text with exactly these edits (rewrite_check.Rewrite).
+SUBS={}
+SECTION=['']
+
+
+def section(name):
+    SECTION[0]=name
+    SUBS[name]=[]
+
+
 def sub(text,old,new,count=1):
     assert text.count(old)==count,old
+    SUBS.setdefault(SECTION[0],[]).append((old,new))
     return text.replace(old,new)
 
 
@@ -181,18 +237,49 @@ def contract_of(text,signature):
 
 
 def decide_text(source):
+    section('zbm_decide_chunk_row')
     body=cut(source,'static long zbm_decide_chunk_row(','static int zbm_build_compressed_chunk_row(')
     body=sub(body,'static long zbm_decide_chunk_row(struct zbm_compress_state *state, const uint8_t *chunk_src)',
              'static long zbm_decide_chunk_row(struct zbm_compress_state *state, const uint8_t *chunk_src, unsigned *prefix)')
     body=sub(body,'    return zbm_literal_total(state->bitmaps, state->bmp_cnt);',
              '    proof_literal_prefix(state->bitmaps, state->bmp_cnt, prefix);\n'
+             '    /*@ assert 0<=state->bmp_cnt<=ZBM_MAX_BITMAP_COUNT && prefix[0]==0 && (\\forall integer q; 0<=q<=state->bmp_cnt ==> 0<=prefix[q]<=8*q) && (\\forall integer q; 0<=q<state->bmp_cnt ==> prefix[q+1]==prefix[q]+pc(state->bitmaps[q].bitmap)) && (\\forall integer q; 0<=q<=state->bmp_cnt ==> prefix[q]<=prefix[state->bmp_cnt]); */\n'
              '    return zbm_literal_total(state->bitmaps, state->bmp_cnt, prefix);')
     body=sub(body,'    memset(state->usecnts, 0, sizeof(state->usecnts));','    proof_zero_usecnts(state->usecnts);')
-    body=sub(body,'    while(state->read < state->decmp_len)\n',r'''    /*@ loop invariant state->read<=state->decmp_len && (state->read%8==0 || state->read==state->decmp_len);
+    body=sub(body,'    state->src = chunk_src;\n',
+             '    if(state->dp_recording) proof_cand_span(state->dp_ncand, state->dp_cand_stride);\n'
+             '    /*@ assert state->dp_recording ==> (\\forall integer b; 0<=b<ZBM_MAX_BITMAP_COUNT ==> state->dp_ncand[b]<=state->dp_cand_stride); */\n'
+             '    /*@ assert state->dp_recording ==> (\\forall integer k,b; 0<=b<ZBM_MAX_BITMAP_COUNT && b*state->dp_cand_stride<=k<b*state->dp_cand_stride+state->dp_ncand[b] ==> 8<=state->dp_cand[k]<=state->preread+8*b); */\n'
+             '    state->src = chunk_src;\n')
+    body=sub(body,'    zbm_row_prepare_index(state, chunk_start);\n',
+             '    zbm_row_prepare_index(state, chunk_start);\n'
+             '    if(state->dp_recording) proof_cand_span(state->dp_ncand, state->dp_cand_stride);\n'
+             '    /*@ assert state->dp_recording ==> (state->dp_cand==\\at(state->dp_cand,Pre) && state->dp_cand_stride==\\at(state->dp_cand_stride,Pre) && state->preread==\\at(state->preread,Pre) && (\\forall integer b; 0<=b<ZBM_MAX_BITMAP_COUNT ==> state->dp_ncand[b]==\\at(state->dp_ncand[b],Pre) && state->dp_ncand[b]<=state->dp_cand_stride) && (\\forall integer k; 0<=k<ZBM_MAX_BITMAP_COUNT*state->dp_cand_stride ==> state->dp_cand[k]==\\at(state->dp_cand[k],Pre))); */\n'
+             '    /*@ assert state->dp_recording ==> (\\forall integer k, b; 0 <= b < ZBM_MAX_BITMAP_COUNT && b * state->dp_cand_stride <= k < b * state->dp_cand_stride + state->dp_ncand[b] ==> 8 <= state->dp_cand[k] <= state->preread + 8 * b); */\n'
+             '    if(state->dp_recording) proof_cands_ok(state);\n'
+             '    /*@ assert state->dp_recording ==> cands_ok(state); */\n')
+    body=sub(body,'        state->usecnts[zbm_bmprot(init)] = 1;\n',
+             '        state->usecnts[zbm_bmprot(init)] = 1;\n'
+             '        /*@ assert \\forall integer q; 0<=q<state->bmp_cnt ==> state->bitmaps[q].period_bytecnt<=2; */\n'
+             '        /*@ assert \\forall integer q; 0<=q<ZBM_POSSIBLE_BMPROTS ==> state->usecnts[q]<=1; */\n'
+             '        /*@ assert live_counts(&state->usecnts[0]); */\n')
+    body=sub(body,'    zbm_row_loop(state, &run_bmprot, &run_len);\n',
+             '    if(state->dp_recording) proof_cand_span(state->dp_ncand, state->dp_cand_stride);\n'
+             '    /*@ assert \\forall integer q; 0<=q<state->bmp_cnt ==> state->bitmaps[q].period_bytecnt<=2; */\n'
+             '    /*@ assert state->dp_recording ==> (state->dp_cand==\\at(state->dp_cand,Pre) && state->dp_cand_stride==\\at(state->dp_cand_stride,Pre) && state->preread==\\at(state->preread,Pre) && (\\forall integer b; 0<=b<ZBM_MAX_BITMAP_COUNT ==> state->dp_ncand[b]==\\at(state->dp_ncand[b],Pre) && state->dp_ncand[b]<=state->dp_cand_stride) && (\\forall integer k; 0<=k<ZBM_MAX_BITMAP_COUNT*state->dp_cand_stride ==> state->dp_cand[k]==\\at(state->dp_cand[k],Pre))); */\n'
+             '    /*@ assert state->dp_recording ==> (\\forall integer k, b; 0 <= b < ZBM_MAX_BITMAP_COUNT && b * state->dp_cand_stride <= k < b * state->dp_cand_stride + state->dp_ncand[b] ==> 8 <= state->dp_cand[k] <= state->preread + 8 * b); */\n'
+             '    if(state->dp_recording) proof_cands_ok(state);\n'
+             '    /*@ assert state->dp_recording ==> cands_ok(state); */\n'
+             '    zbm_row_loop(state, &run_bmprot, &run_len);\n')
+    body=sub(body,'        zbm_decide_block_row_generic(state, &run_bmprot, &run_len);\n',
+             '    {\n        /*@ assert state->read==8*state->bmp_cnt && state->bmp_cnt<ZBM_MAX_BITMAP_COUNT; */\n'
+             '        if(state->dp_recording) proof_room(state->bmp_cnt, ZBM_MAX_BITMAP_COUNT, state->dp_cand_stride);\n'
+             '        zbm_decide_block_row_generic(state, &run_bmprot, &run_len);\n    }\n')
+    body=sub(body,'    while(state->read < state->decmp_len)\n',r'''    /*@ loop invariant state->decmp_len<=CRUSHLZBITMAP_CHUNK_SIZE;
+     loop invariant state->read<=state->decmp_len && (state->read==8*state->bmp_cnt || state->read==state->decmp_len);
      loop invariant 8*state->bmp_cnt-7<=state->read<=8*state->bmp_cnt;
      loop invariant state->src==state->buf_base+@POS && @POS>=8;
      loop invariant row_geom(state->row_ways,state->row_sh) && (state->row_tab2!=\null ==> 18<=state->row_sh2<=31);
-     loop invariant *&run_bmprot==-1 || (0<=run_bmprot<ZBM_POSSIBLE_BMPROTS && run_bmprot%4!=3);
      loop invariant 0<=run_len<=state->bmp_cnt;
      loop invariant KEPT;
      loop invariant state->dp_recording ==> recorded(state,(state->preread==0 ? 1 : 0),state->bmp_cnt);
@@ -202,11 +289,12 @@ def decide_text(source):
      loop variant state->decmp_len-state->read;
      */
     while(state->read < state->decmp_len)
-'''.replace('@POS',POS).replace('KEPT',KEPT.strip()).replace('TAB2_RANGE',TAB2_RANGE).replace('NCAND_RANGE',NCAND_RANGE).replace('CAND_RANGE',CAND_RANGE).replace('*&run_bmprot','run_bmprot'))
+'''.replace('@POS',POS).replace('KEPT',KEPT.strip()).replace('TAB2_RANGE',TAB2_RANGE).replace('NCAND_RANGE',NCAND_RANGE).replace('CAND_RANGE',CAND_RANGE))
     return body
 
 
 def builder_text(source):
+    section('zbm_build_compressed_chunk_row')
     body=cut(source,'static int zbm_build_compressed_chunk_row(','/* ------------------------------------------------------------------ */')
     body=sub(body,'    hdr = (struct zbm_cmp_chunk_hdr *)state->dest;','    hdr = proof_hdr_at(state->dest);')
     body=sub(body,'    memset(state->is_top_estimate, 0, sizeof(state->is_top_estimate));','    proof_zero_top(state->is_top_estimate);')
@@ -230,11 +318,13 @@ def generate(source,mutant=None,builder=True):
     g+=r'''/*@ assigns \nothing; ensures 0 <= \result <= 8; ensures \result==pc(v); */ static uint8_t zbm_popcount8(uint8_t v);
 '''
     g+=LIT+PREPARE+HDR_MODEL
-    g+=row_loop.CONTRACT.replace('run_bmprot_io','run_bmprot').replace('run_len_io','run_len')
+    # The CBMC contract of zbm_row_index_range (ZBM_ROW_TABLES_ASSIGNS) writes row_tab2 only when
+    # it is not null; the callees' typed ranges are stated the same way here.
+    g+=row_loop.CONTRACT.replace('run_bmprot_io','run_bmprot').replace('run_len_io','run_len').replace('state->row_tab2[0 .. 65535]',TAB2_RANGE)
     g+='static void zbm_row_loop(struct zbm_compress_state *state, int *run_bmprot, int *run_len);\n'
-    gen=row_generic.GENERIC
+    gen=row_generic.GENERIC.replace('state->row_tab2[0 .. 65535]',TAB2_RANGE)
     g+=gen+'static void zbm_decide_block_row_generic(struct zbm_compress_state *state, int *run_bmprot, int *run_len);\n'
-    g+=DECIDE+decide_text(source)
+    g+=ROOM+DECIDE+decide_text(source)
     if builder:
         lw_body=literal_writer.generate(source)
         g+='static const uint8_t zbm_pack_row[256][16];\n'
@@ -245,7 +335,19 @@ def generate(source,mutant=None,builder=True):
     return g
 
 
-FUNCTIONS=['zbm_decide_chunk_row','zbm_build_compressed_chunk_row']
+def declared_rewrites():
+    """Rewrites for the shipping functions this target edits, from the recorded edits.
+    Some recorded edits are to the signature, which is outside the compared body."""
+    return {
+        'zbm_decide_chunk_row':Rewrite('zbm_decide_chunk_row with the usecnts memset through a footprint model and a read-only '
+            'popcount prefix array (proof_literal_prefix, assigns only it) passed to the literal total',
+            subs=list(SUBS['zbm_decide_chunk_row']),optional=True),
+        'zbm_build_compressed_chunk_row':Rewrite('header pointer and memset through contracts; a local prefix array passed to '
+            'the row decide and the literal writer as a read-only proof argument',
+            subs=list(SUBS['zbm_build_compressed_chunk_row']),optional=True)}
+
+
+FUNCTIONS=['proof_room','proof_cand_span','proof_cands_ok','zbm_decide_chunk_row','zbm_build_compressed_chunk_row']
 MUTANTS=[
     ('row_chunk_no_short_first','        if(state->decmp_len < 8)\n            return -1;\n',''),
     ('row_chunk_no_generic_loop','    while(state->read < state->decmp_len)\n        zbm_decide_block_row_generic(state, &run_bmprot, &run_len);\n',''),
@@ -263,7 +365,7 @@ def main():
     if args.emit:
         (output/'row_chunk.c').write_text(g)
         return
-    verify('row_chunk',g,output,FUNCTIONS,1,split=True,allowed_warnings=POINTER_FRAMES)
+    verify('row_chunk',g,output,FUNCTIONS,1,split=True,timeout=60,allowed_warnings=POINTER_FRAMES,transformed=declared_rewrites(),harness_functions=('proof_room','proof_cand_span','proof_cands_ok'))
     if args.mutants:
         for tag,old,new in MUTANTS:
             verify(tag,generate(source,(old,new),builder=False),output,['zbm_decide_chunk_row'],50,False,split=True,

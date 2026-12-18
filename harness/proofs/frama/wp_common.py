@@ -5,6 +5,7 @@ import subprocess
 import hashlib
 import shutil
 import json
+import threading
 from pathlib import Path
 import sys
 
@@ -197,14 +198,44 @@ def function_body(text,name):
 
 
 _csrc_cache={}
+_csrc_lock=threading.Lock()
 
 
 def _csrc_files(root):
-    if root not in _csrc_cache:
-        files=sorted(p for p in root.glob('crates/*/csrc/**/*') if p.is_file() and p.suffix in ('.c','.h'))
-        _csrc_cache[root]=[(p,p.read_text(errors='replace')) for p in files]
-        _csrc_cache[root]=[(p,t,normalize(t)) for p,t in _csrc_cache[root]]
-    return _csrc_cache[root]
+    # Scripts verify from several threads; build the cache once, whole.
+    with _csrc_lock:
+        if root not in _csrc_cache:
+            files=sorted(p for p in root.glob('crates/*/csrc/**/*') if p.is_file() and p.suffix in ('.c','.h'))
+            texts=[(p,p.read_text(errors='replace')) for p in files]
+            _csrc_cache[root]=[(p,t,normalize(t)) for p,t in texts]
+        return _csrc_cache[root]
+
+
+def _classify_transformed(fn,declared,body,files,root,generated=''):
+    """A `transformed` entry: a reason string (the script validates the rewrite
+    itself) or a rewrite_check.Rewrite, which is checked here against the
+    shipping text, so the generated body is exactly the declared edit."""
+    if isinstance(declared,str):
+        return dict(kind='transformed',reason=declared)
+    import rewrite_check
+    if declared.macro:
+        error=rewrite_check.check_macro(fn,declared,generated,[t for _,t,_ in files],normalize,strip_comments)
+        if error:
+            return dict(kind='unmatched',detail='declared macro rewrite does not reproduce the generated macro: '+error)
+        return dict(kind='transformed',reason=declared.reason,source=declared.macro[0],
+                    edits=[list(sub) for sub in declared.subs])
+    if body is None:
+        return dict(kind='unmatched',detail='declared rewrite has no definition in the generated program')
+    source=declared.source or fn
+    if declared.select:
+        ship=next((b for _,t,_ in files for b in [declared.select(t)] if b is not None),None)
+    else:
+        ship=next((function_body(t,source) for _,t,_ in files if function_body(t,source) is not None),None)
+    error=rewrite_check.check(fn,declared,body,ship,normalize)
+    if error:
+        return dict(kind='unmatched',detail='declared rewrite does not reproduce the generated body: '+error)
+    return dict(kind='transformed',reason=declared.reason,source=source,
+                edits=[list(sub) for sub in declared.subs],piece=declared.piece)
 
 
 def classify_functions(generated,functions,harness_functions,transformed,root):
@@ -234,7 +265,7 @@ def classify_functions(generated,functions,harness_functions,transformed,root):
             if fn in harness_functions:
                 entry=dict(kind='harness')
             elif fn in transformed:
-                entry=dict(kind='transformed',reason=transformed[fn])
+                entry=_classify_transformed(fn,transformed[fn],body,files,root,generated)
             else:
                 entry=dict(kind='unmatched',
                            detail='no definition found' if body is None else

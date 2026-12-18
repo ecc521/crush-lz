@@ -27,6 +27,7 @@ import re
 import sys
 sys.dont_write_bytecode=True
 from wp_common import POINTER_FRAMES, verify
+from rewrite_check import Rewrite
 from row_common import row_defines, PREFIX_END, BUF, TAB, TAB2, CAND, POS, PREDICATES, TABLES_OK, GEOMETRY, KEPT, ROW_PARAMS
 
 LANES=172  # lanebuf: 8 * 16 + 8 * ZBM_ROW2_WAYS + 8 + 4
@@ -279,12 +280,26 @@ def tag(w,la,rec):
     return f'rec_w{w}' if rec else f'w{w}_{la}'
 
 
+# The replacements the generators perform on shipping text, recorded per
+# generated function so that wp_common can check each generated body against
+# the shipping text with exactly these edits (rewrite_check.Rewrite).
+SUBS={}
+SECTION=['']
+
+
+def section(name):
+    SECTION[0]=name
+    SUBS[name]=[]
+
+
 def sub(text,old,new,count=1):
     assert text.count(old)==count,old
+    SUBS.setdefault(SECTION[0],[]).append((old,new))
     return text.replace(old,new)
 
 
 def rename(text):
+    SUBS.setdefault(SECTION[0],[]).append((r'\b(v[a-z0-9_]+)\(',r'P_\1(','re'))
     return re.sub(r'\b(v[a-z0-9_]+)\(',r'P_\1(',text)
 
 
@@ -315,7 +330,10 @@ def adm(x):
 
 def search_fn(inner,w,la,rec):
     t=tag(w,la,rec)
+    section('search_'+t)
     # The scan offset, winner and lanes as proof functions WP can read.
+    SUBS[SECTION[0]].append((r'vandq_u32\((mru_ok[01]),vcleq_u32\(vsubq_u32\((d2?),vdupq_n_u32\(8\)\),k\.bandv\)\)',
+                             r'proof_ring_ok(\1,\2,k.bandv)','re'))
     inner=re.sub(r'vandq_u32\((mru_ok[01]),\s*vcleq_u32\(vsubq_u32\((d2?), vdupq_n_u32\(8\)\), k\.bandv\)\)',
                  r'proof_ring_ok(\1, \2, k.bandv)',inner)
     assert inner.count('proof_ring_ok(')==2
@@ -413,12 +431,14 @@ def instance_contract(w,la,rec):
 
 
 def loop_body(source,w,la,rec):
+    t0=tag(w,la,rec)
     a=source.index('static __attribute__((always_inline)) inline\nvoid zbm_row_loop_w(')
     b=source.index('#define ZBM_ROW_LOOP(w, la)',a)
     body=source[a:b]
     sig=('void zbm_row_loop_w(struct zbm_compress_state *state, int *run_bmprot_io, int *run_len_io,\n'
          '                    const unsigned ways, const int la, const int rec)\n{\n')
     t=tag(w,la,rec)
+    section('loop_'+t)
     body=sub(body,'static __attribute__((always_inline)) inline\n'+sig,
              f'static void proof_row_loop_{t}(struct zbm_compress_state *state, int *run_bmprot_io, int *run_len_io)\n{{\n'
              f'    const unsigned ways = {w};\n    const int la = {la}, rec = {rec};\n')
@@ -426,6 +446,7 @@ def loop_body(source,w,la,rec):
     tail='        }\n\n        /* The inserts, after every bucket has been read. */'
     i=body.index(head)+len('        } else {\n');j=body.index(tail,i)
     fn=search_fn(body[i:j],w,la,rec)
+    SECTION[0]='loop_'+t
     call=(f'            struct proof_rsrch r = proof_row_search_{t}({SEARCH_CALL}, next_b);\n'
           '            bitmap = r.bitmap; next_b = r.next_b; bp = r.bp; next_c = r.next_c; cnt = r.cnt; per = r.per;\n'
           '            mru = r.mru; mru2 = r.mru2; mru_use = r.mru_use; mru2_use = r.mru2_use;\n')
@@ -478,6 +499,7 @@ def generate(source,avx2,mutant=None,instances=INSTANCES):
         i=source.index(old,source.index('void zbm_row_loop_w('))
         source=source[:i]+new+source[i+len(old):]
     # Same value: both operands are 0 or 1 and free of side effects.
+    section('global')
     source=sub(source,'int ext = (rl < 3u) | ((rl >= 18u) & ((rl - 3u) % 15u == 0u));',
                'int ext = (rl < 3u) || ((rl >= 18u) && ((rl - 3u) % 15u == 0u));')
     source=sub(source,'take1 = (cost1 < cost0) | ((cost1 == cost0) & (pop1 < pop0));',
@@ -508,6 +530,44 @@ def functions(instances=INSTANCES,dispatcher=True):
     return f+(['zbm_row_loop'] if dispatcher else [])
 
 
+SEARCH_START='const int look_ok = read + 16 <= decmp_len;'
+SEARCH_END='} { const unsigned slot = zbm_row_slot(pos, ways);'
+
+
+def declared_rewrites(instances=INSTANCES,dispatcher=True):
+    out={}
+    glob=list(SUBS.get('global',[]))
+    for w,la,rec in instances:
+        t=tag(w,la,rec)
+        out[f'proof_row_search_{t}']=Rewrite(
+            f'the searched-block branch of zbm_row_loop_w (ways {w}, lookahead {la}, recording {rec}) as its own function over copies '
+            'of the loop locals, returning the values it changes; vector intrinsics renamed to their portable-type contracts; the '
+            'scan lane, winner cost and distance, the candidate-chain hash, the 0xff fill, the ring mask and the pair key are '
+            'computed by pure contracts (checked by the CBMC zbm_row_* targets); loop annotations are comments',
+            source='zbm_row_loop_w',piece=(SEARCH_START,SEARCH_END),
+            before=f'{{ const unsigned ways = {w}; const int la = {la}, rec = {rec}; int nlanes = 0; uint8_t bitmap; int bp, next_c = -1; {{',
+            after='} { struct proof_rsrch r = { bitmap, next_b, bp, next_c, cnt, per, mru, mru2, mru_use, mru2_use }; return r; } }',
+            subs=glob+list(SUBS[f'search_{t}']),optional=True)
+        call=(f'struct proof_rsrch r = proof_row_search_{t}({SEARCH_CALL}, next_b); '
+              'bitmap = r.bitmap; next_b = r.next_b; bp = r.bp; next_c = r.next_c; cnt = r.cnt; per = r.per; '
+              'mru = r.mru; mru2 = r.mru2; mru_use = r.mru_use; mru2_use = r.mru2_use; ')
+        out[f'proof_row_loop_{t}']=Rewrite(
+            f'zbm_row_loop_w with ways, lookahead and recording bound to ({w}, {la}, {rec}) (the always_inline wrapper compiles to '
+            'this) and the searched branch called through proof_row_search; the bucket hashes, run-slot mask and pair key are '
+            'pure contracts (CBMC zbm_row_* / zbm_encoder_bmprot); vector intrinsics renamed to their portable-type contracts',
+            source='zbm_row_loop_w',piece=(None,None),before=f'{{ const unsigned ways = {w}; const int la = {la}, rec = {rec};',after='}',
+            subs=glob+[('cut',SEARCH_START,SEARCH_END,call)]+list(SUBS[f'loop_{t}']),optional=True)
+        if rec:
+            out[f'zbm_row_loop_{t}']=Rewrite(f'noinline wrapper macro (ways {w}, recording), calling the proof instance',
+                macro=('ZBM_ROW_LOOP_REC',str(w)),
+                subs=[('zbm_row_loop_w(state, run_bmprot, run_len, w, 1, 1);','proof_row_loop_rec_w##w(state, run_bmprot, run_len);')])
+        else:
+            out[f'zbm_row_loop_{t}']=Rewrite(f'noinline wrapper macro (ways {w}, lookahead {la}), calling the proof instance',
+                macro=('ZBM_ROW_LOOP',f'{w}, {la}'),
+                subs=[('zbm_row_loop_w(state, run_bmprot, run_len, w, la, 0);','proof_row_loop_w##w##_##la(state, run_bmprot, run_len);')])
+    return out
+
+
 MUTANTS=[
     ('row_no_scan_guard','sok &= soff <= pos;','(void)0;'),
     ('row_winner_past_veto','found = la ? (int)wcost < 4 * c + 8 : (int)wcost < c;',
@@ -536,7 +596,7 @@ def main():
             (output/(name+'.c')).write_text(g)
             continue
         verify(name,g,output,functions(inst,not args.instance),MINIMUM[avx2] if not args.instance else 1,split=True,
-               allowed_warnings=POINTER_FRAMES)
+               allowed_warnings=POINTER_FRAMES,transformed=declared_rewrites(inst))
     if args.mutants:
         for tag,old,new in MUTANTS:
             verify(tag,generate(source,0,(old,new),instances=[(16,1,1)]),output,functions([(16,1,1)],False),100,False,

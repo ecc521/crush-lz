@@ -40,6 +40,8 @@ def main():
     import argparse
     import concurrent.futures
     from wp_common import verify
+    from rewrite_check import declared
+    verify=declared(verify,('proof_row_geometry',))
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--mutants',action='store_true')
     args=parser.parse_args()

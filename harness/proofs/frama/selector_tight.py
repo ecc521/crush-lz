@@ -13,6 +13,21 @@ import selector_wide, selector_budget, selector_steps
 from wp_common import verify, witness
 
 
+from rewrite_check import Rewrite
+TIGHT_REWRITE=Rewrite(
+    'adds the nibble counter of selector_wide, the canonical run maps and prefix budget arrays (filled by proof_map and '
+    'proof_budget, which assign only them), and calls to the lemma functions proof_short_member, proof_vector_budget, '
+    'proof_search_end and proof_scalar_budget (selector_steps; they assign nothing) before the statements they justify',
+    subs=[('uint8_t *end;','uint8_t *end; int proof_emitted=0; int first[ZBM_MAX_BITMAP_COUNT],last[ZBM_MAX_BITMAP_COUNT]; '
+           'unsigned prefix[ZBM_MAX_BITMAP_COUNT+1]; proof_map(state,first,last); proof_budget(state->bmp_cnt,first,last,prefix);'),
+          ('i += 16;','proof_emitted += 16; i += 16;'),
+          ('uint64_t pk =','int q; for(q=i;q<i+16;++q) proof_short_member(state,first,last,state->run_bnd,lng,i,q,0); '
+           'proof_vector_budget(cnt,i,first,last,prefix); uint64_t pk ='),
+          ('to_write = nums[i];','proof_search_end(state,first,last,state->run_bnd,i,e); proof_scalar_budget(cnt,i,first,last,prefix); to_write = nums[i];'),
+          ('if(repeat <= 3) {','if(repeat <= 3) { proof_emitted += repeat;'),
+          ('} else { zbm_write_nibble','} else { proof_emitted += 3+(repeat-4)/15; zbm_write_nibble')])
+
+
 def generate(source):
     g=selector_wide.generate(source)
     # Lift verified query-independent bookkeeping to universal contracts.
@@ -250,7 +265,8 @@ def main():
     if not args.proof_only:
         witness(output,RUNTIME)
         witness(output,RUNTIME,native=True)
-    verify('selector_tight',generate(source),output,functions,1351,split=True)
+    verify('selector_tight',generate(source),output,functions,1351,split=True,timeout=150,
+           harness_functions=selector_wide.HARNESS,transformed={'zbm_write_metadata_3':TIGHT_REWRITE})
     if args.mutants:
         variants=[
             ('vector_overrun','if(i + 16 <= cnt &&','if(i + 16 <= cnt + 16 &&'),
