@@ -4,6 +4,7 @@
 //! tests/vectors/plaintexts.rs compressed by Apple's libcompression.
 //! macOS only. Run from the crate directory.
 
+#[cfg(target_os = "macos")]
 #[path = "../tests/vectors/plaintexts.rs"]
 mod plaintexts;
 
