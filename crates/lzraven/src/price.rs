@@ -110,19 +110,19 @@ impl Prices {
                 let p = m.is_match[s][ps];
                 self.is_match[s][ps] = [bit_price(p, 0), bit_price(p, 1)];
             }
-            for k in 0..16 {
-                self.cmd[s][k] = sym_price(&m.cmd[s], k);
+            for (k, v) in self.cmd[s].iter_mut().enumerate() {
+                *v = sym_price(&m.cmd[s], k);
             }
         }
         for c in 0..7 {
             for ps in 0..4 {
-                for k in 0..16 {
-                    self.mlen1[c][ps][k] = sym_price(&m.mat_len1[c][ps], k);
+                for (k, v) in self.mlen1[c][ps].iter_mut().enumerate() {
+                    *v = sym_price(&m.mat_len1[c][ps], k);
                 }
             }
             for h in 0..2 {
-                for k in 0..16 {
-                    self.dist[c][h][k] = sym_price(&m.dist[c][h], k);
+                for (k, v) in self.dist[c][h].iter_mut().enumerate() {
+                    *v = sym_price(&m.dist[c][h], k);
                 }
             }
         }

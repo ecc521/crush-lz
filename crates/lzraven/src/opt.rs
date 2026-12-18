@@ -324,8 +324,7 @@ impl<M: Finder> Optimal<M> {
             }
 
             let mut from = 2;
-            for j in 0..nm {
-                let Match { len, dist } = self.matches[j];
+            for &Match { len, dist } in &self.matches[..nm] {
                 let l = (len as usize).min(lim);
                 if l < from {
                     continue;
