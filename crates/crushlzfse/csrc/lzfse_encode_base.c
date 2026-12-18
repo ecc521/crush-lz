@@ -901,7 +901,7 @@ static __attribute__((noinline)) void split_recurse(lzfse_encoder_state *s, lzfs
 LZFSE_REQUIRES(__CPROVER_rw_ok(s, sizeof *s))
 LZFSE_REQUIRES(z != NULL && __CPROVER_rw_ok(z, sizeof *z))
 LZFSE_REQUIRES(max_blocks >= 1)
-LZFSE_REQUIRES(out != NULL && __CPROVER_rw_ok(out, (size_t)max_blocks * sizeof(int32_t)))
+LZFSE_REQUIRES(out != NULL && __CPROVER_rw_ok(out, (size_t)(max_blocks - 1) * sizeof(int32_t)))
 LZFSE_REQUIRES(n_out != NULL && __CPROVER_rw_ok(n_out, sizeof *n_out))
 LZFSE_REQUIRES(*n_out >= 0 && *n_out < max_blocks)
 LZFSE_ASSIGNS(__CPROVER_object_whole(z), __CPROVER_object_whole(out), *n_out)
@@ -957,7 +957,6 @@ static double zopt_refill_costs(lzfse_zopt_scratch *z,
   return l_bits_total + m_bits_total + d_bits_total + lit_bits_total;
 }
 
-// Steps 1.5 and 2 over [start_pos, end_pos), so each side of a split can be
 static inline void copy_slot(lzfse_dp_slot *dst, const lzfse_dp_slot *src) {
   uint64_t w0;
   uint32_t w1;
@@ -967,6 +966,418 @@ static inline void copy_slot(lzfse_dp_slot *dst, const lzfse_dp_slot *src) {
   memcpy((char *)dst + 8, &w1, 4);
 }
 
+// Step 1.5's greedy pre-pass: tallies a greedy parse of [start_pos, end_pos)
+// from the longest candidate at each position (or takes a chained lmd_seed's
+// L, M and D counts) and prices the first DP round from it.
+LZFSE_INLINE void zopt_seed_costs_greedy(lzfse_encoder_state *s, lzfse_zopt_scratch *z,
+                                   lzfse_offset start_pos, lzfse_offset end_pos,
+                                   lzfse_offset search_end, size_t cstride,
+                                   const uint32_t *lmd_seed) {
+  uint32_t l_occ0[LZFSE_ENCODE_L_SYMBOLS] = {0};
+  uint32_t m_occ0[LZFSE_ENCODE_M_SYMBOLS] = {0};
+  uint32_t d_occ0[LZFSE_ENCODE_D_SYMBOLS] = {0};
+  uint32_t lit_occ0[256] = {0};
+  uint32_t l_total0 = 0;
+  uint32_t d_prev0 = 0;
+  uint32_t run_len = 0;
+  lzfse_offset pos = start_pos;
+  while (pos < end_pos) {
+    int32_t best_len = 0, best_dist = 0;
+    if (pos < search_end) {
+      uint16_t cnt = z->cand_count[pos];
+      const int32_t *lens = z->cand_len + (size_t)pos * cstride;
+      const int32_t *dists = z->cand_dist + (size_t)pos * cstride;
+      for (uint16_t k = 0; k < cnt; k++) {
+        int32_t l = lens[k] & 0xffff;
+        if (l > best_len) {
+          best_len = l;
+          best_dist = dists[k];
+        }
+      }
+    }
+    if (best_len >= ZOPT_MIN_MATCH_LEN && pos + best_len <= end_pos) {
+      uint32_t Lrem = run_len;
+      while (Lrem > LZFSE_ENCODE_MAX_L_VALUE) {
+        l_occ0[l_base_from_value(LZFSE_ENCODE_MAX_L_VALUE)]++; l_total0++;
+        Lrem -= LZFSE_ENCODE_MAX_L_VALUE;
+      }
+      l_occ0[l_base_from_value(Lrem)]++; l_total0++;
+      run_len = 0;
+
+      m_occ0[m_base_from_value((uint32_t)best_len)]++;
+      uint32_t d_sym_val = (d_prev0 != 0 && (uint32_t)best_dist == d_prev0) ? 0 : (uint32_t)best_dist;
+      d_occ0[lzfse_d_symbol(d_sym_val)]++;
+      d_prev0 = (uint32_t)best_dist;
+      pos += best_len;
+    } else {
+      lit_occ0[s->src[pos]]++;
+      run_len++;
+      pos++;
+    }
+  }
+  if (run_len > 0 || l_total0 == 0) {
+    uint32_t Lrem = run_len;
+    while (Lrem > LZFSE_ENCODE_MAX_L_VALUE) {
+      l_occ0[l_base_from_value(LZFSE_ENCODE_MAX_L_VALUE)]++; l_total0++;
+      Lrem -= LZFSE_ENCODE_MAX_L_VALUE;
+    }
+    l_occ0[l_base_from_value(Lrem)]++; l_total0++;
+  }
+
+  if (lmd_seed != NULL) {
+    memcpy(l_occ0, lmd_seed, sizeof l_occ0);
+    memcpy(m_occ0, lmd_seed + LZFSE_ENCODE_L_SYMBOLS, sizeof m_occ0);
+    memcpy(d_occ0, lmd_seed + LZFSE_ENCODE_L_SYMBOLS + LZFSE_ENCODE_M_SYMBOLS, sizeof d_occ0);
+  }
+  zopt_refill_costs(z, l_occ0, m_occ0, d_occ0, lit_occ0);
+}
+
+// One round of Step 2's forward pass over [start_pos, end_pos): fills the
+// DP rows (dp_cost0/dp_via_*/dp_slot/dp_nslot) under the current cost model.
+LZFSE_INLINE void zopt_dp_forward(lzfse_encoder_state *s, lzfse_zopt_scratch *z,
+                            lzfse_offset start_pos, lzfse_offset end_pos,
+                            lzfse_offset search_end, size_t cstride,
+                            int max_live, int32_t tuple_tax,
+                            const uint8_t bucket0, const uint8_t maxb) {
+  int32_t *__restrict const dp_cost0 = z->dp_cost0;
+  int32_t *__restrict const dp_via_len = z->dp_via_len;
+  int32_t *__restrict const dp_via_dist = z->dp_via_dist;
+  const int32_t *__restrict const costq_l = z->costq_l;
+  const int32_t *__restrict const costq_d = z->costq_d;
+  const int32_t *__restrict const costq_lit = z->costq_lit;
+  lzfse_dp_slot *__restrict const dp_slot = z->dp_slot;
+  uint8_t *__restrict const dp_nslot = z->dp_nslot;
+  const uint16_t *__restrict const cand_count = z->cand_count;
+  const int32_t *__restrict const cand_len = z->cand_len;
+  const int32_t *__restrict const cand_dist = z->cand_dist;
+  const size_t dp_nslots = (size_t)z->dp_nslots;
+
+  dp_cost0[start_pos] = 0;
+  dp_via_dist[start_pos] = 0;
+  dp_nslot[start_pos] = 0; // only bucket0 is live at the start
+  for (lzfse_offset i = start_pos + 1; i <= end_pos; i++) {
+    dp_cost0[i] = ZOPT_PRICE_UNREACHABLE;
+    dp_nslot[i] = 0;
+  }
+
+  int32_t costq_m_len[LZFSE_ENCODE_MAX_M_VALUE + 1];
+  for (int m = 0; m <= LZFSE_ENCODE_MAX_M_VALUE; m++)
+    costq_m_len[m] = z->costq_m[m_base_from_value(m)];
+
+  uint8_t l_sym_len[LZFSE_ENCODE_MAX_L_VALUE + 1];
+  int32_t costq_l_len[LZFSE_ENCODE_MAX_L_VALUE + 1];
+  for (int l = 0; l <= LZFSE_ENCODE_MAX_L_VALUE; l++) {
+    uint8_t sym = l_base_from_value(l);
+    l_sym_len[l] = sym;
+    costq_l_len[l] = costq_l[sym];
+  }
+
+  const int32_t *lens_ptr = cand_len + (size_t)start_pos * cstride;
+  const int32_t *dists_ptr = cand_dist + (size_t)start_pos * cstride;
+  for (lzfse_offset i = start_pos; i < end_pos; i++, lens_ptr += cstride, dists_ptr += cstride) {
+    // The cheapest state at i serves every match step (match cost does not
+    // depend on the pending run); literal steps need each bucket separately.
+    int32_t best_here = ZOPT_PRICE_UNREACHABLE;
+    int best_b = -1;
+    int32_t best_ld = 0;
+    // Pass 1: gather this position's states in ascending bucket order
+    // (bucket 0, then the sorted slots), find the cheapest, and drop any
+    // over the literal-step cap.
+    lzfse_dp_slot cand[LZFSE_ENCODE_L_SYMBOLS + 1];
+    int ncand = 0;
+    {
+      int32_t c0 = dp_cost0[i];
+      if (c0 < ZOPT_PRICE_UNREACHABLE_THRESHOLD) {
+        cand[0].cost = c0;
+        cand[0].last_dist = dp_via_dist[i];
+        cand[0].run_len = 0; // bucket0 IS the run-length-0 state
+        cand[0].bucket = (int8_t)bucket0;
+        cand[0].prev_bucket = -1; // never read: bucket0 is a match landing
+        ncand = 1;
+        best_here = c0;
+        best_b = bucket0;
+        best_ld = dp_via_dist[i];
+      }
+      const lzfse_dp_slot *row = dp_slot + (size_t)i * dp_nslots;
+      int ns = (int)dp_nslot[i];
+      for (int t = 0; t < ns; t++) {
+        copy_slot(&cand[ncand], &row[t]);
+        if (cand[ncand].cost < best_here) {
+          best_here = cand[ncand].cost;
+          best_b = cand[ncand].bucket;
+          best_ld = cand[ncand].last_dist;
+        }
+        ncand++;
+      }
+
+      // At most one state exceeds the cap (max_live slots plus bucket 0), so
+      // drop the single dearest; `>=` drops the last of a tie.
+      if (ncand > max_live) {
+        int drop = 0;
+        for (int t = 1; t < ncand; t++) if (cand[t].cost >= cand[drop].cost) drop = t;
+        for (int t = drop; t + 1 < ncand; t++) copy_slot(&cand[t], &cand[t + 1]);
+        ncand--;
+      }
+    }
+
+    // Pass 2: the literal steps, over the survivors.
+    if (ncand > 0) {
+      uint8_t src_byte = s->src[i];
+      int32_t lit_cost = costq_lit[src_byte];
+      lzfse_dp_slot *next_row = dp_slot + (size_t)(i + 1) * dp_nslots;
+      int next_ns = (int)dp_nslot[i + 1];
+
+      for (int ci = 0; ci < ncand; ci++) {
+        int b = cand[ci].bucket;
+        int32_t c = cand[ci].cost;
+        int32_t last_dist_b = cand[ci].last_dist;
+
+        int32_t R = cand[ci].run_len;
+        int32_t newR = R + 1;
+        uint8_t newb;
+        int32_t newc;
+        if (newR > LZFSE_ENCODE_MAX_L_VALUE) {
+          int32_t closed = c - costq_l[b] + costq_l[maxb];
+          newR = 1;
+          newb = l_sym_len[1];
+          newc = closed + lit_cost + costq_l_len[1];
+        } else {
+          newb = l_sym_len[newR];
+          newc = c - costq_l[b] + costq_l_len[newR] + lit_cost;
+        }
+
+        int t = 0;
+        while (t < next_ns && next_row[t].bucket < (int8_t)newb) t++;
+        if (t < next_ns && next_row[t].bucket == (int8_t)newb) {
+          if (newc < next_row[t].cost) {
+            next_row[t].cost = newc;
+            next_row[t].run_len = (int16_t)newR;
+            next_row[t].last_dist = last_dist_b;
+            next_row[t].prev_bucket = (int8_t)b;
+          }
+        } else if (next_ns < (int)dp_nslots) {
+          for (int u = next_ns; u > t; u--) copy_slot(&next_row[u], &next_row[u - 1]);
+          next_row[t].cost = newc;
+          next_row[t].run_len = (int16_t)newR;
+          next_row[t].last_dist = last_dist_b;
+          next_row[t].bucket = (int8_t)newb;
+          next_row[t].prev_bucket = (int8_t)b;
+          next_ns++;
+        }
+      }
+      dp_nslot[i + 1] = (uint8_t)next_ns;
+    }
+
+
+    // Match steps from the cheapest state at i.
+    if (best_b >= 0 && i < search_end) {
+      int32_t last_d = best_ld;
+      int32_t max_m = (int32_t)(end_pos - i);
+
+      int32_t sublen_window = (z->search_depth >= 16) ? 2 : ZOPT_SUBLEN_WINDOW;
+      int32_t *__restrict const cost0_i = dp_cost0 + i;
+      int32_t *__restrict const via_len_i = dp_via_len + i;
+      int32_t *__restrict const via_dist_i = dp_via_dist + i;
+
+      // Repeat-distance probe; last_d is DP state, so it lives here rather
+      // than in the candidate build.
+      if (last_d > 0 && (lzfse_offset)last_d <= i) {
+        const uint8_t *rp = s->src + i - last_d;
+        const uint8_t *cp = s->src + i;
+        if (load2(rp) == load2(cp)) {
+          uint32_t rep_max = (uint32_t)(s->src_end - i - 8); // same 8-byte load headroom as the candidate search
+          if (rep_max > LZFSE_ENCODE_MAX_M_VALUE) rep_max = LZFSE_ENCODE_MAX_M_VALUE;
+          uint32_t rl = match_extend(rp, cp, 2, rep_max);
+          int32_t rbase = best_here + costq_d[0] + costq_l[bucket0] + tuple_tax;
+          int32_t rlo = (int32_t)rl - sublen_window; if (rlo < ZOPT_MIN_REPEAT_MATCH_LEN) rlo = ZOPT_MIN_REPEAT_MATCH_LEN;
+          int32_t rhi = (int32_t)rl < max_m ? (int32_t)rl : max_m;
+#if ZOPT_SUBLEN_WINDOW == 1
+          if (sublen_window == 1) {
+            int32_t c_hi = rbase + costq_m_len[rhi];
+            if (c_hi < cost0_i[rhi]) {
+              cost0_i[rhi] = c_hi;
+              via_len_i[rhi] = rhi;
+              via_dist_i[rhi] = last_d;
+            }
+            if (rlo < rhi) {
+              int32_t r1 = rhi - 1;
+              int32_t c1 = rbase + costq_m_len[r1];
+              if (c1 < cost0_i[r1]) {
+                cost0_i[r1] = c1;
+                via_len_i[r1] = r1;
+                via_dist_i[r1] = last_d;
+              }
+            }
+          } else
+#endif
+          for (int32_t m = rlo; m <= rhi; m++) {
+            int32_t c = rbase + costq_m_len[m];
+            if (c < cost0_i[m]) {
+              cost0_i[m] = c;
+              via_len_i[m] = m;
+              via_dist_i[m] = last_d;
+            }
+          }
+        }
+      }
+
+      uint16_t cnt = cand_count[i];
+      if (cnt > 0) {
+        const int32_t *lens = lens_ptr;
+        const int32_t *dists = dists_ptr;
+        int32_t match_tax = best_here + costq_l[bucket0] + tuple_tax;
+        // Sub-length expansion.
+        for (uint16_t k = 0; k < cnt; k++) {
+          int32_t raw = lens[k];
+          int32_t length = raw & 0xffff;
+          int32_t dist = dists[k];
+          int is_repeat = (last_d != 0 && dist == last_d);
+          uint8_t d_sym = is_repeat ? 0 : (uint8_t)(raw >> 16);
+          int32_t base = match_tax + costq_d[d_sym];
+          int32_t m_lo = length - sublen_window; if (m_lo < ZOPT_MIN_MATCH_LEN) m_lo = ZOPT_MIN_MATCH_LEN;
+          int32_t m_hi = length < max_m ? length : max_m;
+#if ZOPT_SUBLEN_WINDOW == 1
+          if (sublen_window == 1) {
+            int32_t c_hi = base + costq_m_len[m_hi];
+            if (c_hi < cost0_i[m_hi]) {
+              cost0_i[m_hi] = c_hi;
+              via_len_i[m_hi] = m_hi;
+              via_dist_i[m_hi] = dist;
+            }
+            if (m_lo < m_hi) {
+              int32_t m1 = m_hi - 1;
+              int32_t c1 = base + costq_m_len[m1];
+              if (c1 < cost0_i[m1]) {
+                cost0_i[m1] = c1;
+                via_len_i[m1] = m1;
+                via_dist_i[m1] = dist;
+              }
+            }
+          } else
+#endif
+          for (int32_t m = m_lo; m <= m_hi; m++) {
+            int32_t c = base + costq_m_len[m];
+            if (c < cost0_i[m]) {
+              cost0_i[m] = c;
+              via_len_i[m] = m;
+              via_dist_i[m] = dist;
+            }
+          }
+      }
+    }
+  }
+  }
+}
+
+typedef struct {
+  int32_t nrev;        // edges recorded in rev_*, or -1 if they overflowed max_tuples
+  int32_t pending_lit; // literals left before the first recorded edge
+} zopt_walk;
+
+// Row of pos's DP slots.
+LZFSE_INLINE const lzfse_dp_slot *zopt_bt_row(const lzfse_dp_slot *slot, int32_t nslots, lzfse_offset pos) {
+  return slot + (size_t)pos * (size_t)nslots;
+}
+
+// Bucket of the cheapest state at a position: bucket0 at cost0, or the first
+// slot of its row that is strictly cheaper.
+LZFSE_INLINE int zopt_bt_best(const lzfse_dp_slot *row, int ns, int32_t cost0, int bucket0) {
+  int32_t best_c = cost0; int best_bb = bucket0;
+  for (int t = 0; t < ns; t++)
+    if (row[t].cost < best_c) { best_c = row[t].cost; best_bb = row[t].bucket; }
+  return best_bb;
+}
+
+// The predecessor bucket of slot cur_b in a row (cur_b if it has none).
+LZFSE_INLINE int zopt_bt_prev(const lzfse_dp_slot *row, int ns, int cur_b) {
+  int prev_b = cur_b;
+  for (int t = 0; t < ns; t++)
+    if (row[t].bucket == (int8_t)cur_b) { prev_b = row[t].prev_bucket; break; }
+  return prev_b;
+}
+
+// Walks the DP rows back from end_pos, recording each match edge and the
+// literal run before it in z->rev_* (newest first).
+LZFSE_INLINE zopt_walk zopt_bt_walk(lzfse_zopt_scratch *z, lzfse_offset start_pos, lzfse_offset end_pos,
+                                    const uint8_t bucket0) {
+  int tuple_overflow = 0;
+  zopt_walk w = {0, 0};
+  {
+    const lzfse_dp_slot *end_row = zopt_bt_row(z->dp_slot, z->dp_nslots, end_pos);
+    int final_b = zopt_bt_best(end_row, (int)z->dp_nslot[end_pos], z->dp_cost0[end_pos], bucket0);
+    lzfse_offset pos = end_pos;
+    int cur_b = final_b;
+    int32_t *rev_len = z->rev_len, *rev_dist = z->rev_dist, *rev_lit_run = z->rev_lit_run;
+    int32_t nrev = 0;
+    int32_t pending_lit = 0;
+    while (pos > start_pos) {
+      // Bucket 0 is reached only by a match edge.
+      if (cur_b == bucket0) {
+        if (nrev >= z->max_tuples) { tuple_overflow = 1; break; }
+        int32_t len = z->dp_via_len[pos];
+        rev_len[nrev] = len;
+        rev_dist[nrev] = z->dp_via_dist[pos];
+        rev_lit_run[nrev] = pending_lit;
+        nrev++;
+        pending_lit = 0;
+        pos -= len;
+        const lzfse_dp_slot *row = zopt_bt_row(z->dp_slot, z->dp_nslots, pos);
+        cur_b = zopt_bt_best(row, (int)z->dp_nslot[pos], z->dp_cost0[pos], bucket0);
+      } else {
+        pending_lit++;
+        // cur_b != bucket0 here, so it must be one of pos's slots.
+        const lzfse_dp_slot *row = zopt_bt_row(z->dp_slot, z->dp_nslots, pos);
+        int prev_b = zopt_bt_prev(row, (int)z->dp_nslot[pos], cur_b);
+        pos--;
+        cur_b = prev_b;
+      }
+    }
+    w.nrev = tuple_overflow ? -1 : nrev;
+    w.pending_lit = pending_lit;
+  }
+  return w;
+}
+
+// Replays the recorded edges oldest first into z->tup_L/M/D. Returns 1 if the
+// parse needs more than z->max_tuples tuples.
+LZFSE_INLINE int zopt_bt_emit(lzfse_zopt_scratch *z, int32_t nrev, int32_t pending_lit) {
+  int tuple_overflow = 0;
+  int32_t *rev_len = z->rev_len, *rev_dist = z->rev_dist, *rev_lit_run = z->rev_lit_run;
+  {
+    uint32_t running_L = (uint32_t)pending_lit;
+    for (int32_t r = nrev - 1; r >= 0 && !tuple_overflow; r--) {
+      if (z->n_tuples >= z->max_tuples) { tuple_overflow = 1; break; }
+      z->tup_L[z->n_tuples] = running_L;
+      z->tup_M[z->n_tuples] = (uint32_t)rev_len[r];
+      z->tup_D[z->n_tuples] = (uint32_t)rev_dist[r];
+      z->n_tuples++;
+      running_L = (uint32_t)rev_lit_run[r];
+    }
+    if (!tuple_overflow && (running_L > 0 || z->n_tuples == 0)) {
+      if (z->n_tuples >= z->max_tuples) {
+        tuple_overflow = 1;
+      } else {
+        z->tup_L[z->n_tuples] = running_L;
+        z->tup_M[z->n_tuples] = 0;
+        z->tup_D[z->n_tuples] = 0;
+        z->n_tuples++;
+      }
+    }
+  }
+  return tuple_overflow;
+}
+
+// Walks the DP rows back from end_pos into z->tup_L/M/D (relative to
+// start_pos). Returns 1 if the parse needs more than z->max_tuples tuples.
+LZFSE_INLINE int zopt_backtrack(lzfse_zopt_scratch *z, lzfse_offset start_pos, lzfse_offset end_pos,
+                                const uint8_t bucket0) {
+  z->n_tuples = 0;
+  zopt_walk w = zopt_bt_walk(z, start_pos, end_pos, bucket0);
+  if (w.nrev < 0) return 1;
+  return zopt_bt_emit(z, w.nrev, w.pending_lit);
+}
+
+// Steps 1.5 and 2 over [start_pos, end_pos), so each side of a split can be
 // parsed under its own cost model. Step 1's candidates are whole-chunk and
 // may reference earlier ranges, as the format allows: only the entropy tables
 // and the repeat distance reset at a block boundary, never the LZ window. On
@@ -982,8 +1393,17 @@ static __attribute__((noinline)) int run_dp_range(lzfse_encoder_state *s, lzfse_
                                                   const uint32_t *lmd_seed)
 LZFSE_REQUIRES(__CPROVER_rw_ok(s, sizeof *s))
 LZFSE_REQUIRES(z != NULL && __CPROVER_rw_ok(z, sizeof *z))
+LZFSE_REQUIRES(LZFSE_ZOPT_LAYOUT_OK(z))
+LZFSE_REQUIRES(0 <= start_pos && start_pos <= end_pos && end_pos <= s->src_end &&
+               s->src_end <= LZFSE_ZOPT_BLOCK_SIZE)
+LZFSE_REQUIRES(search_end + 8 <= s->src_end && cstride == (size_t)z->cand_capacity)
+LZFSE_REQUIRES(1 <= z->max_live_buckets && z->max_live_buckets <= z->dp_nslots &&
+               0 <= z->tuple_tax && z->tuple_tax <= ZOPT_MAX_TUPLE_TAX)
+LZFSE_REQUIRES(s->src_end == 0 || __CPROVER_r_ok(s->src, (size_t)s->src_end))
 LZFSE_ASSIGNS(__CPROVER_object_whole(z))
 LZFSE_ENSURES(__CPROVER_return_value == 0 || __CPROVER_return_value == 1)
+LZFSE_ENSURES(LZFSE_ZOPT_KEEPS_LAYOUT(z))
+LZFSE_ENSURES(__CPROVER_return_value == 0 || (0 <= z->best_n_tuples && z->best_n_tuples <= z->max_tuples))
 #else
 static int run_dp_range(lzfse_encoder_state *s, lzfse_zopt_scratch *z,
                          lzfse_offset start_pos, lzfse_offset end_pos,
@@ -994,7 +1414,6 @@ static int run_dp_range(lzfse_encoder_state *s, lzfse_zopt_scratch *z,
                          const uint32_t *lmd_seed)
 #endif
 {
-  int tuple_overflow = 0;
   const uint8_t bucket0 = l_base_from_value(0);
   const uint8_t maxb = l_base_from_value(LZFSE_ENCODE_MAX_L_VALUE);
   const int max_live = z->max_live_buckets;
@@ -1007,63 +1426,7 @@ static int run_dp_range(lzfse_encoder_state *s, lzfse_zopt_scratch *z,
   if (pre_l_occ != NULL) {
     zopt_refill_costs(z, pre_l_occ, pre_m_occ, pre_d_occ, pre_lit_occ);
   } else {
-    uint32_t l_occ0[LZFSE_ENCODE_L_SYMBOLS] = {0};
-    uint32_t m_occ0[LZFSE_ENCODE_M_SYMBOLS] = {0};
-    uint32_t d_occ0[LZFSE_ENCODE_D_SYMBOLS] = {0};
-    uint32_t lit_occ0[256] = {0};
-    uint32_t l_total0 = 0;
-    uint32_t d_prev0 = 0;
-    uint32_t run_len = 0;
-    lzfse_offset pos = start_pos;
-    while (pos < end_pos) {
-      int32_t best_len = 0, best_dist = 0;
-      if (pos < search_end) {
-        uint16_t cnt = z->cand_count[pos];
-        const int32_t *lens = z->cand_len + (size_t)pos * cstride;
-        const int32_t *dists = z->cand_dist + (size_t)pos * cstride;
-        for (uint16_t k = 0; k < cnt; k++) {
-          int32_t l = lens[k] & 0xffff;
-          if (l > best_len) {
-            best_len = l;
-            best_dist = dists[k];
-          }
-        }
-      }
-      if (best_len >= ZOPT_MIN_MATCH_LEN && pos + best_len <= end_pos) {
-        uint32_t Lrem = run_len;
-        while (Lrem > LZFSE_ENCODE_MAX_L_VALUE) {
-          l_occ0[l_base_from_value(LZFSE_ENCODE_MAX_L_VALUE)]++; l_total0++;
-          Lrem -= LZFSE_ENCODE_MAX_L_VALUE;
-        }
-        l_occ0[l_base_from_value(Lrem)]++; l_total0++;
-        run_len = 0;
-
-        m_occ0[m_base_from_value((uint32_t)best_len)]++;
-        uint32_t d_sym_val = (d_prev0 != 0 && (uint32_t)best_dist == d_prev0) ? 0 : (uint32_t)best_dist;
-        d_occ0[lzfse_d_symbol(d_sym_val)]++;
-        d_prev0 = (uint32_t)best_dist;
-        pos += best_len;
-      } else {
-        lit_occ0[s->src[pos]]++;
-        run_len++;
-        pos++;
-      }
-    }
-    if (run_len > 0 || l_total0 == 0) {
-      uint32_t Lrem = run_len;
-      while (Lrem > LZFSE_ENCODE_MAX_L_VALUE) {
-        l_occ0[l_base_from_value(LZFSE_ENCODE_MAX_L_VALUE)]++; l_total0++;
-        Lrem -= LZFSE_ENCODE_MAX_L_VALUE;
-      }
-      l_occ0[l_base_from_value(Lrem)]++; l_total0++;
-    }
-
-    if (lmd_seed != NULL) {
-      memcpy(l_occ0, lmd_seed, sizeof l_occ0);
-      memcpy(m_occ0, lmd_seed + LZFSE_ENCODE_L_SYMBOLS, sizeof m_occ0);
-      memcpy(d_occ0, lmd_seed + LZFSE_ENCODE_L_SYMBOLS + LZFSE_ENCODE_M_SYMBOLS, sizeof d_occ0);
-    }
-    zopt_refill_costs(z, l_occ0, m_occ0, d_occ0, lit_occ0);
+    zopt_seed_costs_greedy(s, z, start_pos, end_pos, search_end, cstride, lmd_seed);
   }
 
   // --- Step 2: iterative cost-refined DP over [start_pos, end_pos).
@@ -1074,305 +1437,8 @@ static int run_dp_range(lzfse_encoder_state *s, lzfse_zopt_scratch *z,
 
   int iters = (max_iters > 0 && max_iters < z->iterations) ? max_iters : z->iterations;
   for (int iter = 0; iter < iters; iter++) {
-    int32_t *__restrict const dp_cost0 = z->dp_cost0;
-    int32_t *__restrict const dp_via_len = z->dp_via_len;
-    int32_t *__restrict const dp_via_dist = z->dp_via_dist;
-    const int32_t *__restrict const costq_l = z->costq_l;
-    const int32_t *__restrict const costq_d = z->costq_d;
-    const int32_t *__restrict const costq_lit = z->costq_lit;
-    lzfse_dp_slot *__restrict const dp_slot = z->dp_slot;
-    uint8_t *__restrict const dp_nslot = z->dp_nslot;
-    const uint16_t *__restrict const cand_count = z->cand_count;
-    const int32_t *__restrict const cand_len = z->cand_len;
-    const int32_t *__restrict const cand_dist = z->cand_dist;
-    const size_t dp_nslots = (size_t)z->dp_nslots;
-
-    dp_cost0[start_pos] = 0;
-    dp_via_dist[start_pos] = 0;
-    dp_nslot[start_pos] = 0; // only bucket0 is live at the start
-    for (lzfse_offset i = start_pos + 1; i <= end_pos; i++) {
-      dp_cost0[i] = ZOPT_PRICE_UNREACHABLE;
-      dp_nslot[i] = 0;
-    }
-
-    int32_t costq_m_len[LZFSE_ENCODE_MAX_M_VALUE + 1];
-    for (int m = 0; m <= LZFSE_ENCODE_MAX_M_VALUE; m++)
-      costq_m_len[m] = z->costq_m[m_base_from_value(m)];
-
-    uint8_t l_sym_len[LZFSE_ENCODE_MAX_L_VALUE + 1];
-    int32_t costq_l_len[LZFSE_ENCODE_MAX_L_VALUE + 1];
-    for (int l = 0; l <= LZFSE_ENCODE_MAX_L_VALUE; l++) {
-      uint8_t sym = l_base_from_value(l);
-      l_sym_len[l] = sym;
-      costq_l_len[l] = costq_l[sym];
-    }
-
-    const int32_t *lens_ptr = cand_len + (size_t)start_pos * cstride;
-    const int32_t *dists_ptr = cand_dist + (size_t)start_pos * cstride;
-    for (lzfse_offset i = start_pos; i < end_pos; i++, lens_ptr += cstride, dists_ptr += cstride) {
-      // The cheapest state at i serves every match step (match cost does not
-      // depend on the pending run); literal steps need each bucket separately.
-      int32_t best_here = ZOPT_PRICE_UNREACHABLE;
-      int best_b = -1;
-      int32_t best_ld = 0;
-      // Pass 1: gather this position's states in ascending bucket order
-      // (bucket 0, then the sorted slots), find the cheapest, and drop any
-      // over the literal-step cap.
-      lzfse_dp_slot cand[LZFSE_ENCODE_L_SYMBOLS + 1];
-      int ncand = 0;
-      {
-        int32_t c0 = dp_cost0[i];
-        if (c0 < ZOPT_PRICE_UNREACHABLE_THRESHOLD) {
-          cand[0].cost = c0;
-          cand[0].last_dist = dp_via_dist[i];
-          cand[0].run_len = 0; // bucket0 IS the run-length-0 state
-          cand[0].bucket = (int8_t)bucket0;
-          cand[0].prev_bucket = -1; // never read: bucket0 is a match landing
-          ncand = 1;
-          best_here = c0;
-          best_b = bucket0;
-          best_ld = dp_via_dist[i];
-        }
-        const lzfse_dp_slot *row = dp_slot + (size_t)i * dp_nslots;
-        int ns = (int)dp_nslot[i];
-        for (int t = 0; t < ns; t++) {
-          copy_slot(&cand[ncand], &row[t]);
-          if (cand[ncand].cost < best_here) {
-            best_here = cand[ncand].cost;
-            best_b = cand[ncand].bucket;
-            best_ld = cand[ncand].last_dist;
-          }
-          ncand++;
-        }
-
-        // At most one state exceeds the cap (max_live slots plus bucket 0), so
-        // drop the single dearest; `>=` drops the last of a tie.
-        if (ncand > max_live) {
-          int drop = 0;
-          for (int t = 1; t < ncand; t++) if (cand[t].cost >= cand[drop].cost) drop = t;
-          for (int t = drop; t + 1 < ncand; t++) copy_slot(&cand[t], &cand[t + 1]);
-          ncand--;
-        }
-      }
-
-      // Pass 2: the literal steps, over the survivors.
-      if (ncand > 0) {
-        uint8_t src_byte = s->src[i];
-        int32_t lit_cost = costq_lit[src_byte];
-        lzfse_dp_slot *next_row = dp_slot + (size_t)(i + 1) * dp_nslots;
-        int next_ns = (int)dp_nslot[i + 1];
-
-        for (int ci = 0; ci < ncand; ci++) {
-          int b = cand[ci].bucket;
-          int32_t c = cand[ci].cost;
-          int32_t last_dist_b = cand[ci].last_dist;
-
-          int32_t R = cand[ci].run_len;
-          int32_t newR = R + 1;
-          uint8_t newb;
-          int32_t newc;
-          if (newR > LZFSE_ENCODE_MAX_L_VALUE) {
-            int32_t closed = c - costq_l[b] + costq_l[maxb];
-            newR = 1;
-            newb = l_sym_len[1];
-            newc = closed + lit_cost + costq_l_len[1];
-          } else {
-            newb = l_sym_len[newR];
-            newc = c - costq_l[b] + costq_l_len[newR] + lit_cost;
-          }
-
-          int t = 0;
-          while (t < next_ns && next_row[t].bucket < (int8_t)newb) t++;
-          if (t < next_ns && next_row[t].bucket == (int8_t)newb) {
-            if (newc < next_row[t].cost) {
-              next_row[t].cost = newc;
-              next_row[t].run_len = (int16_t)newR;
-              next_row[t].last_dist = last_dist_b;
-              next_row[t].prev_bucket = (int8_t)b;
-            }
-          } else if (next_ns < (int)dp_nslots) {
-            for (int u = next_ns; u > t; u--) copy_slot(&next_row[u], &next_row[u - 1]);
-            next_row[t].cost = newc;
-            next_row[t].run_len = (int16_t)newR;
-            next_row[t].last_dist = last_dist_b;
-            next_row[t].bucket = (int8_t)newb;
-            next_row[t].prev_bucket = (int8_t)b;
-            next_ns++;
-          }
-        }
-        dp_nslot[i + 1] = (uint8_t)next_ns;
-      }
-
-
-      // Match steps from the cheapest state at i.
-      if (best_b >= 0 && i < search_end) {
-        int32_t last_d = best_ld;
-        int32_t max_m = (int32_t)(end_pos - i);
-
-        int32_t sublen_window = (z->search_depth >= 16) ? 2 : ZOPT_SUBLEN_WINDOW;
-        int32_t *__restrict const cost0_i = dp_cost0 + i;
-        int32_t *__restrict const via_len_i = dp_via_len + i;
-        int32_t *__restrict const via_dist_i = dp_via_dist + i;
-
-        // Repeat-distance probe; last_d is DP state, so it lives here rather
-        // than in the candidate build.
-        if (last_d > 0 && (lzfse_offset)last_d <= i) {
-          const uint8_t *rp = s->src + i - last_d;
-          const uint8_t *cp = s->src + i;
-          if (load2(rp) == load2(cp)) {
-            uint32_t rep_max = (uint32_t)(s->src_end - i - 8); // same 8-byte load headroom as the candidate search
-            if (rep_max > LZFSE_ENCODE_MAX_M_VALUE) rep_max = LZFSE_ENCODE_MAX_M_VALUE;
-            uint32_t rl = match_extend(rp, cp, 2, rep_max);
-            int32_t rbase = best_here + costq_d[0] + costq_l[bucket0] + tuple_tax;
-            int32_t rlo = (int32_t)rl - sublen_window; if (rlo < ZOPT_MIN_REPEAT_MATCH_LEN) rlo = ZOPT_MIN_REPEAT_MATCH_LEN;
-            int32_t rhi = (int32_t)rl < max_m ? (int32_t)rl : max_m;
-            if (sublen_window == 1) {
-              int32_t c_hi = rbase + costq_m_len[rhi];
-              if (c_hi < cost0_i[rhi]) {
-                cost0_i[rhi] = c_hi;
-                via_len_i[rhi] = rhi;
-                via_dist_i[rhi] = last_d;
-              }
-              if (rlo < rhi) {
-                int32_t r1 = rhi - 1;
-                int32_t c1 = rbase + costq_m_len[r1];
-                if (c1 < cost0_i[r1]) {
-                  cost0_i[r1] = c1;
-                  via_len_i[r1] = r1;
-                  via_dist_i[r1] = last_d;
-                }
-              }
-            } else {
-              for (int32_t m = rlo; m <= rhi; m++) {
-                int32_t c = rbase + costq_m_len[m];
-                if (c < cost0_i[m]) {
-                  cost0_i[m] = c;
-                  via_len_i[m] = m;
-                  via_dist_i[m] = last_d;
-                }
-              }
-            }
-          }
-        }
-
-        uint16_t cnt = cand_count[i];
-        if (cnt > 0) {
-          const int32_t *lens = lens_ptr;
-          const int32_t *dists = dists_ptr;
-          int32_t match_tax = best_here + costq_l[bucket0] + tuple_tax;
-          // Sub-length expansion.
-          for (uint16_t k = 0; k < cnt; k++) {
-            int32_t raw = lens[k];
-            int32_t length = raw & 0xffff;
-            int32_t dist = dists[k];
-            int is_repeat = (last_d != 0 && dist == last_d);
-            uint8_t d_sym = is_repeat ? 0 : (uint8_t)(raw >> 16);
-            int32_t base = match_tax + costq_d[d_sym];
-            int32_t m_lo = length - sublen_window; if (m_lo < ZOPT_MIN_MATCH_LEN) m_lo = ZOPT_MIN_MATCH_LEN;
-            int32_t m_hi = length < max_m ? length : max_m;
-            if (sublen_window == 1) {
-              int32_t c_hi = base + costq_m_len[m_hi];
-              if (c_hi < cost0_i[m_hi]) {
-                cost0_i[m_hi] = c_hi;
-                via_len_i[m_hi] = m_hi;
-                via_dist_i[m_hi] = dist;
-              }
-              if (m_lo < m_hi) {
-                int32_t m1 = m_hi - 1;
-                int32_t c1 = base + costq_m_len[m1];
-                if (c1 < cost0_i[m1]) {
-                  cost0_i[m1] = c1;
-                  via_len_i[m1] = m1;
-                  via_dist_i[m1] = dist;
-                }
-              }
-            } else {
-            for (int32_t m = m_lo; m <= m_hi; m++) {
-              int32_t c = base + costq_m_len[m];
-              if (c < cost0_i[m]) {
-                cost0_i[m] = c;
-                via_len_i[m] = m;
-                via_dist_i[m] = dist;
-              }
-            }
-          }
-        }
-      }
-    }
-  }
-
-    // --- backtrack from end_pos to reconstruct this range's tuple sequence.
-    z->n_tuples = 0;
-    {
-      int32_t final_best = z->dp_cost0[end_pos];
-      int final_b = bucket0;
-      {
-        const lzfse_dp_slot *row = z->dp_slot + (size_t)end_pos * (size_t)z->dp_nslots;
-        int ns = (int)z->dp_nslot[end_pos];
-        for (int t = 0; t < ns; t++)
-          if (row[t].cost < final_best) { final_best = row[t].cost; final_b = row[t].bucket; }
-      }
-      lzfse_offset pos = end_pos;
-      int cur_b = final_b;
-      int32_t *rev_len = z->rev_len, *rev_dist = z->rev_dist, *rev_lit_run = z->rev_lit_run;
-      int32_t nrev = 0;
-      int32_t pending_lit = 0;
-      while (pos > start_pos) {
-        // Bucket 0 is reached only by a match edge.
-        if (cur_b == bucket0) {
-          if (nrev >= z->max_tuples) { tuple_overflow = 1; break; }
-          int32_t len = z->dp_via_len[pos];
-          rev_len[nrev] = len;
-          rev_dist[nrev] = z->dp_via_dist[pos];
-          rev_lit_run[nrev] = pending_lit;
-          nrev++;
-          pending_lit = 0;
-          pos -= len;
-          int32_t best_c = z->dp_cost0[pos]; int best_bb = bucket0;
-          {
-            const lzfse_dp_slot *row = z->dp_slot + (size_t)pos * (size_t)z->dp_nslots;
-            int ns = (int)z->dp_nslot[pos];
-            for (int t = 0; t < ns; t++)
-              if (row[t].cost < best_c) { best_c = row[t].cost; best_bb = row[t].bucket; }
-          }
-          cur_b = best_bb;
-        } else {
-          pending_lit++;
-          // cur_b != bucket0 here, so it must be one of pos's slots.
-          int prev_b = cur_b;
-          {
-            const lzfse_dp_slot *row = z->dp_slot + (size_t)pos * (size_t)z->dp_nslots;
-            int ns = (int)z->dp_nslot[pos];
-            for (int t = 0; t < ns; t++)
-              if (row[t].bucket == (int8_t)cur_b) { prev_b = row[t].prev_bucket; break; }
-          }
-          pos--;
-          cur_b = prev_b;
-        }
-      }
-      if (!tuple_overflow) {
-        uint32_t running_L = (uint32_t)pending_lit;
-        for (int32_t r = nrev - 1; r >= 0 && !tuple_overflow; r--) {
-          if (z->n_tuples >= z->max_tuples) { tuple_overflow = 1; break; }
-          z->tup_L[z->n_tuples] = running_L;
-          z->tup_M[z->n_tuples] = (uint32_t)rev_len[r];
-          z->tup_D[z->n_tuples] = (uint32_t)rev_dist[r];
-          z->n_tuples++;
-          running_L = (uint32_t)rev_lit_run[r];
-        }
-        if (!tuple_overflow && (running_L > 0 || z->n_tuples == 0)) {
-          if (z->n_tuples >= z->max_tuples) {
-            tuple_overflow = 1;
-          } else {
-            z->tup_L[z->n_tuples] = running_L;
-            z->tup_M[z->n_tuples] = 0;
-            z->tup_D[z->n_tuples] = 0;
-            z->n_tuples++;
-          }
-        }
-      }
-    }
-    if (tuple_overflow) return 0;
+    zopt_dp_forward(s, z, start_pos, end_pos, search_end, cstride, max_live, tuple_tax, bucket0, maxb);
+    if (zopt_backtrack(z, start_pos, end_pos, bucket0)) return 0;
 
     // --- tally this range's parse and refine the costs for the next pass;
     // tup_L/M/D are relative to start_pos.
@@ -1406,7 +1472,14 @@ static __attribute__((noinline)) void lzfse_zopt_build_candidates(lzfse_encoder_
                                                                   lzfse_offset total_len)
 LZFSE_REQUIRES(__CPROVER_rw_ok(s, sizeof *s))
 LZFSE_REQUIRES(z != NULL && __CPROVER_rw_ok(z, sizeof *z))
+LZFSE_REQUIRES(LZFSE_ZOPT_LAYOUT_OK(z))
+LZFSE_REQUIRES(0 <= total_len && total_len <= s->src_end && s->src_end <= LZFSE_ZOPT_BLOCK_SIZE)
+LZFSE_REQUIRES(search_end + 8 <= s->src_end && search_end <= total_len && cstride == (size_t)z->cand_capacity)
+LZFSE_REQUIRES(z->search_depth >= 0)
+LZFSE_REQUIRES(s->src_end == 0 || __CPROVER_r_ok(s->src, (size_t)s->src_end))
 LZFSE_ASSIGNS(__CPROVER_object_whole(z))
+LZFSE_ENSURES(LZFSE_ZOPT_KEEPS_LAYOUT(z))
+LZFSE_ENSURES(z->max_live_buckets == __CPROVER_old(z->max_live_buckets) && z->tuple_tax == __CPROVER_old(z->tuple_tax))
 #else
 static void lzfse_zopt_build_candidates(lzfse_encoder_state *s, lzfse_zopt_scratch *z,
                                         lzfse_offset search_end, size_t cstride,
@@ -1464,8 +1537,10 @@ static __attribute__((noinline)) void lzfse_zopt_find_splits(lzfse_encoder_state
 LZFSE_REQUIRES(__CPROVER_rw_ok(s, sizeof *s))
 LZFSE_REQUIRES(z != NULL && __CPROVER_rw_ok(z, sizeof *z))
 LZFSE_REQUIRES(__CPROVER_rw_ok(n_splits, sizeof *n_splits))
+LZFSE_REQUIRES(LZFSE_ZOPT_LAYOUT_OK(z))
 LZFSE_ASSIGNS(__CPROVER_object_whole(z), *n_splits)
 LZFSE_ENSURES(*n_splits >= 0)
+LZFSE_ENSURES(LZFSE_ZOPT_KEEPS_LAYOUT(z))
 #else
 static void lzfse_zopt_find_splits(lzfse_encoder_state *s, lzfse_zopt_scratch *z,
                                    int32_t *n_splits)
@@ -1500,6 +1575,7 @@ LZFSE_REQUIRES(LZFSE_ENCODE_SRC_OK(s))
 LZFSE_REQUIRES(LZFSE_ENCODE_AUX_OK(s))
 LZFSE_REQUIRES(LZFSE_ENCODE_BLOCK_OK(s))
 LZFSE_REQUIRES(z != NULL && __CPROVER_rw_ok(z, sizeof *z))
+LZFSE_REQUIRES(LZFSE_ZOPT_LAYOUT_OK(z))
 LZFSE_REQUIRES(LZFSE_ENCODE_DST_IN_RANGE(s))
 LZFSE_REQUIRES(s->src_literal >= 0 && s->src_literal <= s->src_end)
 LZFSE_ENCODE_OUTPUT_FRAME(s)
@@ -1745,7 +1821,8 @@ LZFSE_REQUIRES(LZFSE_ENCODE_DST_OK(s))
 LZFSE_REQUIRES(LZFSE_ENCODE_SRC_OK(s))
 LZFSE_REQUIRES(LZFSE_ENCODE_AUX_OK(s))
 LZFSE_REQUIRES(LZFSE_ENCODE_BLOCK_OK(s))
-LZFSE_ENCODE_OUTPUT_FRAME(s)
+LZFSE_REQUIRES(LZFSE_ENCODE_STRATEGY_OK(s))
+LZFSE_ENCODE_STRATEGY_FRAME(s)
 LZFSE_REQUIRES(hash_bits >= 10 && hash_bits <= 16)
 LZFSE_REQUIRES(min_match >= 4 && min_match <= (long_table || lazy ? 6 : 8))
 LZFSE_REQUIRES(skip_shift >= 1 && skip_shift <= 31)
@@ -1754,8 +1831,10 @@ LZFSE_REQUIRES(long_table == 0 || long_table == 1)
 LZFSE_REQUIRES(lazy == 0 || lazy == 1)
 LZFSE_REQUIRES(__CPROVER_rw_ok(table, ((size_t)1 << hash_bits) * sizeof *table))
 LZFSE_REQUIRES(!long_table || (ltable != NULL && __CPROVER_rw_ok(ltable, ((size_t)1 << hash_bits) * sizeof *ltable)))
-LZFSE_ASSIGNS(__CPROVER_object_whole(table))
-LZFSE_ASSIGNS(ltable != NULL: __CPROVER_object_whole(ltable))
+LZFSE_REQUIRES(LZFSE_ENCODE_APART(table, ((size_t)1 << hash_bits) * sizeof *table, s))
+LZFSE_REQUIRES(ltable == NULL || LZFSE_ENCODE_APART(ltable, ((size_t)1 << hash_bits) * sizeof *ltable, s))
+LZFSE_ASSIGNS(__CPROVER_object_upto(table, ((size_t)1 << hash_bits) * sizeof *table))
+LZFSE_ASSIGNS(ltable != NULL: __CPROVER_object_upto(ltable, ((size_t)1 << hash_bits) * sizeof *ltable))
 LZFSE_ENSURES(LZFSE_ENCODE_STATUS(__CPROVER_return_value))
 LZFSE_ENSURES(LZFSE_ENCODE_KEEPS_BUFFERS(s))
 LZFSE_ENSURES(LZFSE_ENCODE_DST_IN_RANGE(s))
@@ -1940,15 +2019,20 @@ LZFSE_REQUIRES(LZFSE_ENCODE_DST_OK(s))
 LZFSE_REQUIRES(LZFSE_ENCODE_SRC_OK(s))
 LZFSE_REQUIRES(LZFSE_ENCODE_AUX_OK(s))
 LZFSE_REQUIRES(LZFSE_ENCODE_BLOCK_OK(s))
-LZFSE_ENCODE_OUTPUT_FRAME(s)
+LZFSE_REQUIRES(LZFSE_ENCODE_STRATEGY_OK(s))
+LZFSE_ENCODE_STRATEGY_FRAME(s)
 LZFSE_REQUIRES(hash_bits >= 10 && hash_bits <= 16)
 LZFSE_REQUIRES(hash_width >= 1 && hash_width <= 32)
 LZFSE_REQUIRES(lookahead >= 0 && lookahead <= 2)
 LZFSE_REQUIRES(__CPROVER_rw_ok(hist_pos, ((size_t)1 << hash_bits) * (size_t)hash_width * sizeof *hist_pos))
 LZFSE_REQUIRES(__CPROVER_rw_ok(hist_tag, ((size_t)1 << hash_bits) * (size_t)hash_width + ROW_HASH_TAG_PADDING))
 LZFSE_REQUIRES(__CPROVER_rw_ok(hist_cursor, ((size_t)1 << hash_bits) * sizeof *hist_cursor))
-LZFSE_ASSIGNS(__CPROVER_object_whole(hist_pos), __CPROVER_object_whole(hist_tag),
-              __CPROVER_object_whole(hist_cursor))
+LZFSE_REQUIRES(LZFSE_ENCODE_APART(hist_pos, ((size_t)1 << hash_bits) * (size_t)hash_width * sizeof *hist_pos, s))
+LZFSE_REQUIRES(LZFSE_ENCODE_APART(hist_tag, ((size_t)1 << hash_bits) * (size_t)hash_width + ROW_HASH_TAG_PADDING, s))
+LZFSE_REQUIRES(LZFSE_ENCODE_APART(hist_cursor, ((size_t)1 << hash_bits) * sizeof *hist_cursor, s))
+LZFSE_ASSIGNS(__CPROVER_object_upto(hist_pos, ((size_t)1 << hash_bits) * (size_t)hash_width * sizeof *hist_pos),
+              __CPROVER_object_upto(hist_tag, ((size_t)1 << hash_bits) * (size_t)hash_width + ROW_HASH_TAG_PADDING),
+              __CPROVER_object_upto(hist_cursor, ((size_t)1 << hash_bits) * sizeof *hist_cursor))
 LZFSE_ENSURES(LZFSE_ENCODE_STATUS(__CPROVER_return_value))
 LZFSE_ENSURES(LZFSE_ENCODE_KEEPS_BUFFERS(s))
 LZFSE_ENSURES(LZFSE_ENCODE_DST_IN_RANGE(s))

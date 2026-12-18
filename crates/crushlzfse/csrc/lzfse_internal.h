@@ -757,6 +757,34 @@ extern uint32_t lzfse_proof_block_index;
    (s)->pending.ref == __CPROVER_old((s)->pending.ref) && \
    (s)->pending.length == __CPROVER_old((s)->pending.length) && \
    LZFSE_ENCODE_AUX_OK(s))
+//  What the fast and lazy strategy loops need beyond the block invariant, and
+//  what their WP proofs (frama/lzfse_fast_loop.py, lzfse_lazy_loop.py)
+//  assume: positions fit the 16-bit tables (one block at most), the encode
+//  cursor is at or past the literal cursor, there is no optimal scratch, the
+//  output and the stats words are outside the state, and the strategy's
+//  tables do not overlap the state's bytes (they may share its allocation:
+//  crushlzfse.c carves them from the scratch behind it).
+#define LZFSE_ENCODE_APART(p, n, s) \
+  (!__CPROVER_same_object((p), (s)) || \
+   __CPROVER_POINTER_OFFSET(p) >= __CPROVER_POINTER_OFFSET(s) + (ptrdiff_t)sizeof *(s) || \
+   __CPROVER_POINTER_OFFSET(p) + (ptrdiff_t)(n) <= __CPROVER_POINTER_OFFSET(s))
+#define LZFSE_ENCODE_STRATEGY_OK(s) \
+  ((s)->src_end <= LZFSE_ZOPT_BLOCK_SIZE && \
+   (s)->src_literal <= (s)->src_encode_i && (s)->src_encode_i <= (s)->src_end && \
+   (s)->zopt == NULL && LZFSE_ENCODE_DST_IN_RANGE(s) && \
+   !__CPROVER_same_object((s)->dst_begin, (s)) && \
+   ((s)->lmd_stats == NULL || !__CPROVER_same_object((s)->lmd_stats, (s))))
+//  The fast and lazy strategies' write frame, exactly what their WP loop
+//  proofs (frama/lzfse_fast_loop.py, lzfse_lazy_loop.py) assign: the cursors
+//  and counts, the four block arrays, the output bytes and the stats words.
+//  Narrower than LZFSE_ENCODE_OUTPUT_FRAME, which also havocs the pointer
+//  fields, `pending` and the whole objects behind the output and the stats.
+#define LZFSE_ENCODE_STRATEGY_FRAME(s) \
+  LZFSE_ASSIGNS((s)->dst, (s)->src_literal, (s)->src_encode_i, (s)->src_encode_end, \
+                (s)->n_matches, (s)->n_literals) \
+  LZFSE_ASSIGNS((s)->l_values, (s)->m_values, (s)->d_values, (s)->literals) \
+  LZFSE_ASSIGNS(__CPROVER_object_upto((s)->dst_begin, (size_t)((s)->dst_end - (s)->dst_begin))) \
+  LZFSE_ASSIGNS((s)->lmd_stats != NULL: __CPROVER_object_upto((s)->lmd_stats, LZFSE_LMD_STATS_WORDS * sizeof(uint32_t)))
 #define LZFSE_ENCODE_OUTPUT_FRAME(s) \
   LZFSE_ASSIGNS(__CPROVER_object_whole(s)) \
   LZFSE_ASSIGNS((s)->zopt != NULL: __CPROVER_object_whole((s)->zopt)) \
@@ -797,15 +825,20 @@ LZFSE_REQUIRES(LZFSE_ENCODE_DST_OK(s))
 LZFSE_REQUIRES(LZFSE_ENCODE_SRC_OK(s))
 LZFSE_REQUIRES(LZFSE_ENCODE_AUX_OK(s))
 LZFSE_REQUIRES(LZFSE_ENCODE_BLOCK_OK(s))
-LZFSE_ENCODE_OUTPUT_FRAME(s)
+LZFSE_REQUIRES(LZFSE_ENCODE_STRATEGY_OK(s))
+LZFSE_ENCODE_STRATEGY_FRAME(s)
 LZFSE_REQUIRES(hash_bits >= 10 && hash_bits <= 16)
 LZFSE_REQUIRES(hash_width >= 1 && hash_width <= 32)
 LZFSE_REQUIRES(lookahead >= 0 && lookahead <= 2)
 LZFSE_REQUIRES(__CPROVER_rw_ok(hist_pos, ((size_t)1 << hash_bits) * (size_t)hash_width * sizeof *hist_pos))
 LZFSE_REQUIRES(__CPROVER_rw_ok(hist_tag, ((size_t)1 << hash_bits) * (size_t)hash_width + ROW_HASH_TAG_PADDING))
 LZFSE_REQUIRES(__CPROVER_rw_ok(hist_cursor, ((size_t)1 << hash_bits) * sizeof *hist_cursor))
-LZFSE_ASSIGNS(__CPROVER_object_whole(hist_pos), __CPROVER_object_whole(hist_tag),
-              __CPROVER_object_whole(hist_cursor))
+LZFSE_REQUIRES(LZFSE_ENCODE_APART(hist_pos, ((size_t)1 << hash_bits) * (size_t)hash_width * sizeof *hist_pos, s))
+LZFSE_REQUIRES(LZFSE_ENCODE_APART(hist_tag, ((size_t)1 << hash_bits) * (size_t)hash_width + ROW_HASH_TAG_PADDING, s))
+LZFSE_REQUIRES(LZFSE_ENCODE_APART(hist_cursor, ((size_t)1 << hash_bits) * sizeof *hist_cursor, s))
+LZFSE_ASSIGNS(__CPROVER_object_upto(hist_pos, ((size_t)1 << hash_bits) * (size_t)hash_width * sizeof *hist_pos),
+              __CPROVER_object_upto(hist_tag, ((size_t)1 << hash_bits) * (size_t)hash_width + ROW_HASH_TAG_PADDING),
+              __CPROVER_object_upto(hist_cursor, ((size_t)1 << hash_bits) * sizeof *hist_cursor))
 LZFSE_ENSURES(LZFSE_ENCODE_STATUS(__CPROVER_return_value))
 LZFSE_ENSURES(LZFSE_ENCODE_KEEPS_BUFFERS(s))
 LZFSE_ENSURES(LZFSE_ENCODE_DST_IN_RANGE(s))
@@ -820,7 +853,8 @@ LZFSE_REQUIRES(LZFSE_ENCODE_DST_OK(s))
 LZFSE_REQUIRES(LZFSE_ENCODE_SRC_OK(s))
 LZFSE_REQUIRES(LZFSE_ENCODE_AUX_OK(s))
 LZFSE_REQUIRES(LZFSE_ENCODE_BLOCK_OK(s))
-LZFSE_ENCODE_OUTPUT_FRAME(s)
+LZFSE_REQUIRES(LZFSE_ENCODE_STRATEGY_OK(s))
+LZFSE_ENCODE_STRATEGY_FRAME(s)
 LZFSE_REQUIRES(hash_bits >= 10 && hash_bits <= 16)
 LZFSE_REQUIRES(min_match >= 4 && min_match <= (long_table || lazy ? 6 : 8))
 LZFSE_REQUIRES(skip_shift >= 1 && skip_shift <= 31)
@@ -829,8 +863,10 @@ LZFSE_REQUIRES(long_table == 0 || long_table == 1)
 LZFSE_REQUIRES(lazy == 0 || lazy == 1)
 LZFSE_REQUIRES(__CPROVER_rw_ok(table, ((size_t)1 << hash_bits) * sizeof *table))
 LZFSE_REQUIRES(!long_table || (ltable != NULL && __CPROVER_rw_ok(ltable, ((size_t)1 << hash_bits) * sizeof *ltable)))
-LZFSE_ASSIGNS(__CPROVER_object_whole(table))
-LZFSE_ASSIGNS(ltable != NULL: __CPROVER_object_whole(ltable))
+LZFSE_REQUIRES(LZFSE_ENCODE_APART(table, ((size_t)1 << hash_bits) * sizeof *table, s))
+LZFSE_REQUIRES(ltable == NULL || LZFSE_ENCODE_APART(ltable, ((size_t)1 << hash_bits) * sizeof *ltable, s))
+LZFSE_ASSIGNS(__CPROVER_object_upto(table, ((size_t)1 << hash_bits) * sizeof *table))
+LZFSE_ASSIGNS(ltable != NULL: __CPROVER_object_upto(ltable, ((size_t)1 << hash_bits) * sizeof *ltable))
 LZFSE_ENSURES(LZFSE_ENCODE_STATUS(__CPROVER_return_value))
 LZFSE_ENSURES(LZFSE_ENCODE_KEEPS_BUFFERS(s))
 LZFSE_ENSURES(LZFSE_ENCODE_DST_IN_RANGE(s))

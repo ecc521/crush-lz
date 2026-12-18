@@ -233,7 +233,7 @@ static void check_case(const char *label, const unsigned char *src, int32_t n,
   // Round-trip and byte-count cross-check before leg 2 touches z->tup_*.
   static unsigned char dst[1 << 16];
   static unsigned char decoded[MAX_N];
-  size_t dst_used = lzvn_zopt_commit(src, dst, sizeof(dst), z, 0);
+  size_t dst_used = lzvn_zopt_commit(src, dst, sizeof(dst), z, 0, n);
   if (dst_used == 0 && n > 0) {
     printf("FAIL %s: pareto commit failed (dst full?)\n", label);
     g_failures++;

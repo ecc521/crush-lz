@@ -248,9 +248,9 @@ static int optimal_params_valid(const crushlzfse_encode_params *params) {
 // valid stream.
 static size_t write_uncompressed_block(uint8_t *dst, size_t dst_size, const uint8_t *src, size_t src_size)
 #ifdef LZFSE_PROOF
-LZFSE_REQUIRES(src != NULL && __CPROVER_r_ok(src, src_size))
+LZFSE_REQUIRES(src_size == 0 || (src != NULL && __CPROVER_r_ok(src, src_size)))
 LZFSE_REQUIRES(dst != NULL && __CPROVER_w_ok(dst, dst_size))
-LZFSE_REQUIRES(!__CPROVER_same_object(src, dst))
+LZFSE_REQUIRES(src == NULL || !__CPROVER_same_object(src, dst))
 LZFSE_ASSIGNS(src_size + 12 <= dst_size && src_size < (size_t)INT32_MAX: __CPROVER_object_upto(dst, src_size + 12))
 LZFSE_ENSURES(src_size + 12 > dst_size || src_size >= (size_t)INT32_MAX ? __CPROVER_return_value == 0 : __CPROVER_return_value == src_size + 12)
 #endif
@@ -260,7 +260,7 @@ LZFSE_ENSURES(src_size + 12 > dst_size || src_size >= (size_t)INT32_MAX ? __CPRO
   uint8_t *p = dst;
   memcpy(p, &header, sizeof(header));
   p += sizeof(header);
-  memcpy(p, src, src_size);
+  if (src_size > 0) memcpy(p, src, src_size); // src may be NULL when empty
   p += src_size;
   store4(p, LZFSE_ENDOFSTREAM_BLOCK_MAGIC);
   p += 4;

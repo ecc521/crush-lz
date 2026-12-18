@@ -1111,18 +1111,42 @@ size_t lzvn_encode_fast_buffer(void *dst_v, size_t dst_size, const void *src_v, 
 static __attribute__((noinline)) void lzvn_zopt_build_candidates(lzvn_zopt_scratch *z,
                                                                  const unsigned char *src,
                                                                  lzvn_offset src_end, int32_t end_pos)
-LZVN_REQUIRES(z != NULL && LZVN_ZOPT_LAYOUT_OK(z))
-LZVN_REQUIRES(end_pos >= 0 && end_pos <= LZVN_ZOPT_BLOCK_SIZE)
+LZVN_REQUIRES(z != NULL && __CPROVER_rw_ok(z, sizeof *z))
+LZVN_REQUIRES(1 <= z->cand_capacity && z->cand_capacity <= LZVN_ZOPT_MAX_STORE_LIMIT)
+LZVN_REQUIRES(LZVN_ZOPT_MIN_HASH_BITS <= z->hash_bits && z->hash_bits <= LZVN_ZOPT_MAX_HASH_BITS)
+LZVN_REQUIRES(0 <= z->search_depth)
+LZVN_REQUIRES(0 <= end_pos && end_pos <= LZVN_ZOPT_BLOCK_SIZE)
 LZVN_REQUIRES((lzvn_offset)end_pos + 4 <= src_end &&
               src_end <= (lzvn_offset)LZVN_ZOPT_BLOCK_SIZE + LZVN_ZOPT_SRC_PADDING)
 LZVN_REQUIRES(src != NULL && __CPROVER_r_ok(src, (size_t)src_end))
-LZVN_REQUIRES(!__CPROVER_same_object(z, src))
-LZVN_REQUIRES(LZVN_PROOF_RANGES_DISJOINT(src, (size_t)src_end, z->cand_len, LZVN_ZOPT_FOOTPRINT(z)))
-LZVN_ASSIGNS(__CPROVER_object_upto(z->cand_len, (size_t)LZVN_ZOPT_BLOCK_SIZE * (size_t)z->cand_capacity * sizeof *z->cand_len),
-             __CPROVER_object_upto(z->cand_dist, (size_t)LZVN_ZOPT_BLOCK_SIZE * (size_t)z->cand_capacity * sizeof *z->cand_dist),
-             __CPROVER_object_upto(z->bt_head, ((size_t)1 << z->hash_bits) * sizeof *z->bt_head),
-             __CPROVER_object_upto(z->bt_son, 2 * (size_t)LZVN_ZOPT_BLOCK_SIZE * sizeof *z->bt_son),
-             __CPROVER_object_upto(z->cand_count, (size_t)LZVN_ZOPT_BLOCK_SIZE * sizeof *z->cand_count))
+LZVN_REQUIRES(__CPROVER_rw_ok(z->cand_count, (size_t)end_pos * sizeof *z->cand_count))
+LZVN_REQUIRES(__CPROVER_rw_ok(z->cand_len, (size_t)end_pos * (size_t)z->cand_capacity * sizeof *z->cand_len))
+LZVN_REQUIRES(__CPROVER_rw_ok(z->cand_dist, (size_t)end_pos * (size_t)z->cand_capacity * sizeof *z->cand_dist))
+LZVN_REQUIRES(__CPROVER_rw_ok(z->bt_son, 2 * (size_t)end_pos * sizeof *z->bt_son))
+LZVN_REQUIRES(__CPROVER_rw_ok(z->bt_head, (size_t)(1 << z->hash_bits) * sizeof *z->bt_head))
+LZVN_REQUIRES(!__CPROVER_same_object(z, src) && !__CPROVER_same_object(z, z->cand_count) &&
+              !__CPROVER_same_object(z, z->cand_len) && !__CPROVER_same_object(z, z->cand_dist) &&
+              !__CPROVER_same_object(z, z->bt_son) && !__CPROVER_same_object(z, z->bt_head))
+LZVN_REQUIRES(LZVN_PROOF_RANGES_DISJOINT(src, (size_t)src_end, z->cand_count, (size_t)end_pos * sizeof *z->cand_count) &&
+              LZVN_PROOF_RANGES_DISJOINT(src, (size_t)src_end, z->cand_len, (size_t)end_pos * (size_t)z->cand_capacity * sizeof *z->cand_len) &&
+              LZVN_PROOF_RANGES_DISJOINT(src, (size_t)src_end, z->cand_dist, (size_t)end_pos * (size_t)z->cand_capacity * sizeof *z->cand_dist) &&
+              LZVN_PROOF_RANGES_DISJOINT(src, (size_t)src_end, z->bt_son, 2 * (size_t)end_pos * sizeof *z->bt_son) &&
+              LZVN_PROOF_RANGES_DISJOINT(src, (size_t)src_end, z->bt_head, (size_t)(1 << z->hash_bits) * sizeof *z->bt_head))
+LZVN_REQUIRES(LZVN_PROOF_RANGES_DISJOINT(z->cand_count, (size_t)end_pos * sizeof *z->cand_count, z->cand_len, (size_t)end_pos * (size_t)z->cand_capacity * sizeof *z->cand_len) &&
+              LZVN_PROOF_RANGES_DISJOINT(z->cand_count, (size_t)end_pos * sizeof *z->cand_count, z->cand_dist, (size_t)end_pos * (size_t)z->cand_capacity * sizeof *z->cand_dist) &&
+              LZVN_PROOF_RANGES_DISJOINT(z->cand_count, (size_t)end_pos * sizeof *z->cand_count, z->bt_son, 2 * (size_t)end_pos * sizeof *z->bt_son) &&
+              LZVN_PROOF_RANGES_DISJOINT(z->cand_count, (size_t)end_pos * sizeof *z->cand_count, z->bt_head, (size_t)(1 << z->hash_bits) * sizeof *z->bt_head))
+LZVN_REQUIRES(LZVN_PROOF_RANGES_DISJOINT(z->cand_len, (size_t)end_pos * (size_t)z->cand_capacity * sizeof *z->cand_len, z->cand_dist, (size_t)end_pos * (size_t)z->cand_capacity * sizeof *z->cand_dist) &&
+              LZVN_PROOF_RANGES_DISJOINT(z->cand_len, (size_t)end_pos * (size_t)z->cand_capacity * sizeof *z->cand_len, z->bt_son, 2 * (size_t)end_pos * sizeof *z->bt_son) &&
+              LZVN_PROOF_RANGES_DISJOINT(z->cand_len, (size_t)end_pos * (size_t)z->cand_capacity * sizeof *z->cand_len, z->bt_head, (size_t)(1 << z->hash_bits) * sizeof *z->bt_head))
+LZVN_REQUIRES(LZVN_PROOF_RANGES_DISJOINT(z->cand_dist, (size_t)end_pos * (size_t)z->cand_capacity * sizeof *z->cand_dist, z->bt_son, 2 * (size_t)end_pos * sizeof *z->bt_son) &&
+              LZVN_PROOF_RANGES_DISJOINT(z->cand_dist, (size_t)end_pos * (size_t)z->cand_capacity * sizeof *z->cand_dist, z->bt_head, (size_t)(1 << z->hash_bits) * sizeof *z->bt_head))
+LZVN_REQUIRES(LZVN_PROOF_RANGES_DISJOINT(z->bt_son, 2 * (size_t)end_pos * sizeof *z->bt_son, z->bt_head, (size_t)(1 << z->hash_bits) * sizeof *z->bt_head))
+LZVN_ASSIGNS(__CPROVER_object_upto(z->cand_len, (size_t)end_pos * (size_t)z->cand_capacity * sizeof *z->cand_len),
+             __CPROVER_object_upto(z->cand_dist, (size_t)end_pos * (size_t)z->cand_capacity * sizeof *z->cand_dist),
+             __CPROVER_object_upto(z->bt_head, (size_t)(1 << z->hash_bits) * sizeof *z->bt_head),
+             __CPROVER_object_upto(z->bt_son, 2 * (size_t)end_pos * sizeof *z->bt_son),
+             __CPROVER_object_upto(z->cand_count, (size_t)end_pos * sizeof *z->cand_count))
 #else
 static void lzvn_zopt_build_candidates(lzvn_zopt_scratch *z,
                                        const unsigned char *src,
@@ -1368,6 +1392,73 @@ static void lzvn_pareto_relax_match(lzvn_pareto_scratch *p, int32_t i,
       p->slots[(size_t)j * (size_t)p->k_cap + (size_t)idx].run_start_slot =
           idx; // self-reference: run_len==0 here
   }
+}
+
+// Picks the cheapest state at end_pos, walks it back to start_pos through
+// the via and run-start links and writes the tuples forward into z->tup_*.
+// Returns 0 on tuple-count overflow, an empty end row or a link outside the
+// table: a link the DP wrote is always inside it, and one that is not fails
+// here instead of reading past the table. Runs once per call.
+static __attribute__((noinline)) int lzvn_pareto_backtrack(lzvn_zopt_scratch *z, lzvn_pareto_scratch *p,
+                                                           int32_t start_pos, int32_t end_pos) {
+  const int32_t k_cap = p->k_cap;
+  const int32_t max_tuples = z->max_tuples;
+  int32_t *const rev_len = z->rev_len, *const rev_dist = z->rev_dist, *const rev_lit_run = z->rev_lit_run;
+  uint32_t *const tup_L = z->tup_L, *const tup_M = z->tup_M, *const tup_D = z->tup_D;
+  int32_t pf_count = p->count[end_pos];
+  if (pf_count <= 0 || pf_count > k_cap)
+    return 0;
+  lzvn_pareto_slot *s_end = p->slots + (size_t)end_pos * (size_t)k_cap;
+  int32_t best_slot = 0;
+  for (int32_t s = 1; s < pf_count; s++)
+    if (s_end[s].cost < s_end[best_slot].cost)
+      best_slot = s;
+
+  int32_t n_rev = 0, cursor = end_pos, slot = best_slot;
+  while (cursor > start_pos) {
+    if (n_rev >= max_tuples)
+      return 0;
+    lzvn_pareto_slot *s_cur = p->slots + (size_t)cursor * (size_t)k_cap + (size_t)slot;
+    int32_t via_len = s_cur->via_len;
+    if (via_len > 0) {
+      if (via_len > cursor - start_pos)
+        return 0;
+      int32_t dist = s_cur->via_dist;
+      int32_t source = cursor - via_len;
+      int32_t src_slot_idx = s_cur->src_slot;
+      if (src_slot_idx < 0 || src_slot_idx >= k_cap)
+        return 0;
+      lzvn_pareto_slot *s_src = p->slots + (size_t)source * (size_t)k_cap + (size_t)src_slot_idx;
+      int32_t lit_run = s_src->run_len;
+      rev_len[n_rev] = via_len;
+      rev_dist[n_rev] = dist;
+      rev_lit_run[n_rev] = lit_run;
+      n_rev++;
+      cursor = s_src->run_start_pos;
+      slot = s_src->run_start_slot;
+    } else {
+      int32_t lit_run = s_cur->run_len;
+      if (lit_run <= 0)
+        break;
+      rev_len[n_rev] = 0;
+      rev_dist[n_rev] = 0;
+      rev_lit_run[n_rev] = lit_run;
+      n_rev++;
+      cursor = s_cur->run_start_pos;
+      slot = s_cur->run_start_slot;
+    }
+    if (cursor < start_pos || cursor > end_pos || slot < 0 || slot >= k_cap)
+      return 0;
+  }
+
+  for (int32_t t = 0; t < n_rev; t++) {
+    int32_t src_idx = n_rev - 1 - t;
+    tup_L[t] = (uint32_t)rev_lit_run[src_idx];
+    tup_M[t] = (uint32_t)rev_len[src_idx];
+    tup_D[t] = (uint32_t)rev_dist[src_idx];
+  }
+  z->n_tuples = n_rev;
+  return 1;
 }
 
 // Runs the DP over [start_pos, end_pos) on the built candidate menu; the
@@ -1652,49 +1743,7 @@ static int lzvn_pareto_run_dp_k##K_CAP(lzvn_zopt_scratch *z, lzvn_pareto_scratch
       } \
     } \
   } \
-  int32_t pf_count = p->count[end_pos]; \
-  if (pf_count == 0) return 0; \
-  lzvn_pareto_slot *s_end = p->slots + (size_t)end_pos * (size_t)K_CAP; \
-  int32_t best_slot = 0; \
-  for (int32_t s = 1; s < pf_count; s++) \
-    if (s_end[s].cost < s_end[best_slot].cost) \
-      best_slot = s; \
-  int32_t n_rev = 0, cursor = end_pos, slot = best_slot; \
-  while (cursor > start_pos) { \
-    if (n_rev >= z->max_tuples) return 0; \
-    lzvn_pareto_slot *s_cur = p->slots + (size_t)cursor * (size_t)K_CAP + (size_t)slot; \
-    int32_t via_len = s_cur->via_len; \
-    if (via_len > 0) { \
-      int32_t dist = s_cur->via_dist; \
-      int32_t source = cursor - via_len; \
-      int32_t src_slot_idx = s_cur->src_slot; \
-      lzvn_pareto_slot *s_src = p->slots + (size_t)source * (size_t)K_CAP + (size_t)src_slot_idx; \
-      int32_t lit_run = s_src->run_len; \
-      z->rev_len[n_rev] = via_len; \
-      z->rev_dist[n_rev] = dist; \
-      z->rev_lit_run[n_rev] = lit_run; \
-      n_rev++; \
-      cursor = s_src->run_start_pos; \
-      slot = s_src->run_start_slot; \
-    } else { \
-      int32_t lit_run = s_cur->run_len; \
-      if (lit_run <= 0) break; \
-      z->rev_len[n_rev] = 0; \
-      z->rev_dist[n_rev] = 0; \
-      z->rev_lit_run[n_rev] = lit_run; \
-      n_rev++; \
-      cursor = s_cur->run_start_pos; \
-      slot = s_cur->run_start_slot; \
-    } \
-  } \
-  for (int32_t t = 0; t < n_rev; t++) { \
-    int32_t src_idx = n_rev - 1 - t; \
-    z->tup_L[t] = (uint32_t)z->rev_lit_run[src_idx]; \
-    z->tup_M[t] = (uint32_t)z->rev_len[src_idx]; \
-    z->tup_D[t] = (uint32_t)z->rev_dist[src_idx]; \
-  } \
-  z->n_tuples = n_rev; \
-  return 1; \
+  return lzvn_pareto_backtrack(z, p, start_pos, end_pos); \
 }
 
 DEFINE_PARETO_RUN_DP(2)
@@ -1808,56 +1857,7 @@ static int lzvn_pareto_run_dp_generic(lzvn_zopt_scratch *z, lzvn_pareto_scratch 
     }
   }
 
-  int32_t pf_count = p->count[end_pos];
-  if (pf_count == 0)
-    return 0;
-  lzvn_pareto_slot *s_end = p->slots + (size_t)end_pos * (size_t)k_cap;
-  int32_t best_slot = 0;
-  for (int32_t s = 1; s < pf_count; s++)
-    if (s_end[s].cost < s_end[best_slot].cost)
-      best_slot = s;
-
-  int32_t n_rev = 0;
-  int32_t cursor = end_pos;
-  int32_t slot = best_slot;
-  while (cursor > start_pos) {
-    if (n_rev >= z->max_tuples)
-      return 0;
-    lzvn_pareto_slot *s_cur = p->slots + (size_t)cursor * (size_t)k_cap + (size_t)slot;
-    int32_t via_len = s_cur->via_len;
-    if (via_len > 0) {
-      int32_t dist = s_cur->via_dist;
-      int32_t source = cursor - via_len;
-      int32_t src_slot_idx = s_cur->src_slot;
-      lzvn_pareto_slot *s_src = p->slots + (size_t)source * (size_t)k_cap + (size_t)src_slot_idx;
-      int32_t lit_run = s_src->run_len;
-      z->rev_len[n_rev] = via_len;
-      z->rev_dist[n_rev] = dist;
-      z->rev_lit_run[n_rev] = lit_run;
-      n_rev++;
-      cursor = s_src->run_start_pos;
-      slot = s_src->run_start_slot;
-    } else {
-      int32_t lit_run = s_cur->run_len;
-      if (lit_run <= 0)
-        break;
-      z->rev_len[n_rev] = 0;
-      z->rev_dist[n_rev] = 0;
-      z->rev_lit_run[n_rev] = lit_run;
-      n_rev++;
-      cursor = s_cur->run_start_pos;
-      slot = s_cur->run_start_slot;
-    }
-  }
-
-  for (int32_t t = 0; t < n_rev; t++) {
-    int32_t src_idx = n_rev - 1 - t;
-    z->tup_L[t] = (uint32_t)z->rev_lit_run[src_idx];
-    z->tup_M[t] = (uint32_t)z->rev_len[src_idx];
-    z->tup_D[t] = (uint32_t)z->rev_dist[src_idx];
-  }
-  z->n_tuples = n_rev;
-  return 1;
+  return lzvn_pareto_backtrack(z, p, start_pos, end_pos);
 }
 
 // Runs the DP over [start_pos, end_pos) on the built candidate menu; the
@@ -1876,8 +1876,8 @@ LZVN_REQUIRES(src_end >= 0 && src != NULL && __CPROVER_r_ok(src, (size_t)src_end
 LZVN_REQUIRES(!__CPROVER_same_object(z, src) && !__CPROVER_same_object(p, src))
 LZVN_REQUIRES(LZVN_PROOF_RANGES_DISJOINT(src, (size_t)src_end, z->cand_len, LZVN_ZOPT_FOOTPRINT(z)) &&
               LZVN_PROOF_RANGES_DISJOINT(src, (size_t)src_end, p->count, LZVN_PARETO_FOOTPRINT(p)))
-LZVN_REQUIRES(0 <= start_pos && start_pos <= end_pos &&
-              end_pos <= LZVN_ZOPT_BLOCK_SIZE && end_pos <= src_end)
+LZVN_REQUIRES(start_pos == 0 && start_pos <= end_pos &&
+              end_pos <= LZVN_ZOPT_BLOCK_SIZE && end_pos + 8 <= src_end)
 LZVN_ASSIGNS(z->n_tuples,
              __CPROVER_object_upto(p->count, ((size_t)end_pos + 1) * sizeof *p->count),
              __CPROVER_object_upto(p->worst_cost, ((size_t)end_pos + 1) * sizeof *p->worst_cost),
@@ -1893,8 +1893,6 @@ LZVN_ENSURES(z->tup_M == __CPROVER_old(z->tup_M))
 LZVN_ENSURES(z->tup_L == __CPROVER_old(z->tup_L))
 LZVN_ENSURES(z->tup_D == __CPROVER_old(z->tup_D))
 LZVN_ENSURES(z->max_tuples == __CPROVER_old(z->max_tuples))
-LZVN_ENSURES(__CPROVER_return_value == 1 ==> (z->n_tuples >= 0 && z->n_tuples <= z->max_tuples))
-LZVN_ENSURES(__CPROVER_return_value == 1 ==> (z->n_tuples == 0 || z->tup_L[z->n_tuples - 1] <= LZVN_ZOPT_BLOCK_SIZE))
 #else
 static int lzvn_pareto_run_dp(lzvn_zopt_scratch *z, lzvn_pareto_scratch *p,
                               const unsigned char *src,
@@ -1912,56 +1910,87 @@ static int lzvn_pareto_run_dp(lzvn_zopt_scratch *z, lzvn_pareto_scratch *p,
   return res;
 }
 
-// Cheapest state at end_pos, before the dangling-final-run correction.
+// Cheapest state at end_pos, before the dangling-final-run correction, or -1
+// if the row holds no state or a cost outside [0, 1,000,000] (a real cost is
+// at most 8 bytes a position).
 #if defined(LZVN_OPTIMAL_PROOF)
 static __attribute__((noinline)) int32_t lzvn_pareto_total_cost(lzvn_pareto_scratch *p, int32_t end_pos)
-LZVN_REQUIRES(p != NULL && LZVN_PARETO_LAYOUT_OK(p))
+LZVN_REQUIRES(p != NULL && __CPROVER_r_ok(p, sizeof *p))
+LZVN_REQUIRES(1 <= p->k_cap && p->k_cap <= LZVN_PARETO_MAX_K)
 LZVN_REQUIRES(0 <= end_pos && end_pos <= LZVN_ZOPT_BLOCK_SIZE)
+LZVN_REQUIRES(__CPROVER_r_ok(p->count, LZVN_PARETO_ROWS * sizeof *p->count))
+LZVN_REQUIRES(__CPROVER_r_ok(p->slots, LZVN_PARETO_ROWS * (size_t)p->k_cap * sizeof *p->slots))
 LZVN_ASSIGNS()
-LZVN_ENSURES(__CPROVER_return_value >= 0 && __CPROVER_return_value <= 1000000)
+LZVN_ENSURES(-1 <= __CPROVER_return_value && __CPROVER_return_value <= 1000000)
 #else
 static int32_t lzvn_pareto_total_cost(lzvn_pareto_scratch *p, int32_t end_pos)
 #endif
 {
   int32_t cnt = p->count[end_pos];
+  if ((uint32_t)cnt > (uint32_t)p->k_cap)
+    return -1;
   lzvn_pareto_slot *s_end = p->slots + (size_t)end_pos * (size_t)p->k_cap;
   int32_t best = INT32_MAX;
   for (int32_t s = 0; s < cnt; s++)
     if (s_end[s].cost < best)
       best = s_end[s].cost;
+  if ((uint32_t)best > 1000000u)
+    return -1;
   return best;
 }
 
 /*! Commits the tuple sequence through emit()/emit_literal(). Returns bytes
- * written, or 0 if dst is too small. */
+ * written, or 0 if dst is too small or a tuple is not one the DP produces (a
+ * run past end_pos, a distance outside [1, LZVN_ENCODE_MAX_DISTANCE], or a
+ * match emit() cannot encode); the checks are a few compares a tuple. */
 #if defined(LZVN_OPTIMAL_PROOF)
 static __attribute__((noinline)) size_t lzvn_zopt_commit(const unsigned char *src, unsigned char *dst,
                                                          size_t dst_size, const lzvn_zopt_scratch *z,
-                                                         int32_t start_pos)
-LZVN_REQUIRES(src != NULL)
+                                                         int32_t start_pos, int32_t end_pos)
+LZVN_REQUIRES(src != NULL && __CPROVER_r_ok(src, (size_t)end_pos + LZVN_ZOPT_SRC_PADDING))
 LZVN_REQUIRES(dst != NULL && __CPROVER_w_ok(dst, dst_size))
-LZVN_REQUIRES(LZVN_PROOF_RANGES_DISJOINT(src, (size_t)LZVN_ZOPT_BLOCK_SIZE + LZVN_ZOPT_SRC_PADDING, dst, dst_size))
+LZVN_REQUIRES(LZVN_PROOF_RANGES_DISJOINT(src, (size_t)end_pos + LZVN_ZOPT_SRC_PADDING, dst, dst_size))
 LZVN_REQUIRES(z != NULL && __CPROVER_r_ok(z, sizeof *z))
+LZVN_REQUIRES(0 <= z->max_tuples && z->max_tuples <= LZVN_ZOPT_BLOCK_SIZE / LZVN_ZOPT_MIN_TUPLE_LEN + 1)
+LZVN_REQUIRES(__CPROVER_r_ok(z->tup_L, (size_t)z->max_tuples * sizeof *z->tup_L))
+LZVN_REQUIRES(__CPROVER_r_ok(z->tup_M, (size_t)z->max_tuples * sizeof *z->tup_M))
+LZVN_REQUIRES(__CPROVER_r_ok(z->tup_D, (size_t)z->max_tuples * sizeof *z->tup_D))
+LZVN_REQUIRES(!__CPROVER_same_object(z, dst))
+LZVN_REQUIRES(LZVN_PROOF_RANGES_DISJOINT(dst, dst_size, z->tup_L, (size_t)z->max_tuples * sizeof *z->tup_L))
+LZVN_REQUIRES(LZVN_PROOF_RANGES_DISJOINT(dst, dst_size, z->tup_M, (size_t)z->max_tuples * sizeof *z->tup_M))
+LZVN_REQUIRES(LZVN_PROOF_RANGES_DISJOINT(dst, dst_size, z->tup_D, (size_t)z->max_tuples * sizeof *z->tup_D))
+LZVN_REQUIRES(0 <= start_pos && start_pos <= end_pos && end_pos <= LZVN_ZOPT_BLOCK_SIZE)
 LZVN_ASSIGNS(__CPROVER_object_upto(dst, dst_size))
 LZVN_ENSURES(__CPROVER_return_value <= dst_size)
 #else
 static size_t lzvn_zopt_commit(const unsigned char *src, unsigned char *dst,
                                size_t dst_size, const lzvn_zopt_scratch *z,
-                               int32_t start_pos)
+                               int32_t start_pos, int32_t end_pos)
 #endif
 {
   if (dst_size < 8)
+    return 0;
+  const int32_t n_tuples = z->n_tuples;
+  if ((uint32_t)n_tuples > (uint32_t)z->max_tuples)
     return 0;
   unsigned char *q = dst;
   unsigned char *q1 = dst + dst_size - 8; // reserve 8 bytes for end-of-stream
   int32_t cursor = start_pos;
   size_t d_prev = 0;
 
-  for (int32_t t = 0; t < z->n_tuples; t++) {
+  for (int32_t t = 0; t < n_tuples; t++) {
     uint32_t L = z->tup_L[t], M = z->tup_M[t], D = z->tup_D[t];
+    uint32_t room = (uint32_t)(end_pos - cursor);
+    if (L > room || M > room - L)
+      return 0;
     if (M == 0) {
       q = emit_literal(src + cursor, q, q1, L);
     } else {
+      if (D == 0 || D > (uint32_t)LZVN_ENCODE_MAX_DISTANCE)
+        return 0;
+      // emit() encodes M == 2 only as a repeat with no 1..3 byte literal tail.
+      if (M < 3 && !(M == 2 && D == d_prev && (L % 271 == 0 || L % 271 > 3)))
+        return 0;
       q = emit(src + cursor, q, q1, L, M, D, d_prev);
       d_prev = D;
     }
@@ -1993,14 +2022,22 @@ size_t lzvn_encode_optimal_buffer_pareto(void *dst, size_t dst_size,
 
   // The DP's cost plus the final-run correction must equal the committed
   // size, or the cost model and the writers disagree.
+  const int32_t n_tuples = z->n_tuples;
+  if ((uint32_t)n_tuples > (uint32_t)z->max_tuples)
+    return 0;
   int32_t expected = lzvn_pareto_total_cost(p, n);
-  if (z->n_tuples > 0 && z->tup_M[z->n_tuples - 1] == 0) {
-    int32_t L = (int32_t)z->tup_L[z->n_tuples - 1];
+  if (expected < 0)
+    return 0;
+  if (n_tuples > 0 && z->tup_M[n_tuples - 1] == 0) {
+    uint32_t last_run = z->tup_L[n_tuples - 1];
+    if (last_run > (uint32_t)LZVN_ZOPT_BLOCK_SIZE)
+      return 0;
+    int32_t L = (int32_t)last_run;
     int32_t tail;
     expected += lzvn_literal_final_cost(L) - lzvn_literal_prefix_cost(L, &tail);
   }
 
-  size_t committed = lzvn_zopt_commit(s, (unsigned char *)dst, dst_size, z, 0);
+  size_t committed = lzvn_zopt_commit(s, (unsigned char *)dst, dst_size, z, 0, n);
   if (committed == 0)
     return 0;
   if ((int32_t)(committed - 8) != expected)

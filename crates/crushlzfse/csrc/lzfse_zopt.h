@@ -411,4 +411,71 @@ static inline void lzfse_zopt_scratch_init(lzfse_zopt_scratch *z, int32_t cand_c
   (void)off; // final position unused, kept for symmetry/future regions
 }
 
+#if defined(LZFSE_PROOF)
+// The scratch as lzfse_zopt_scratch_init carves it, for CBMC contracts: every
+// array follows the previous one in one allocation (the struct is at its
+// start), with the region lengths lzfse_zopt_scratch_size uses. The WP proofs
+// of the DP (frama/lzfse_zopt_dp_*.py) state the same layout as valid,
+// separated regions. lzfse_zopt_carve proves the carving establishes it.
+#define ZOPT_PROOF_FOLLOWS(a, a_bytes, b) \
+  (__CPROVER_same_object((a), (b)) && \
+   __CPROVER_POINTER_OFFSET(a) <= __CPROVER_POINTER_OFFSET(b) && \
+   (size_t)(a_bytes) <= (size_t)(__CPROVER_POINTER_OFFSET(b) - __CPROVER_POINTER_OFFSET(a)))
+#define ZOPT_PROOF_TS_BYTES(z) ((z)->table_search > 0 ? 3 * (size_t)LZFSE_MATCHES_PER_BLOCK : (size_t)0)
+#define LZFSE_ZOPT_FOOTPRINT(z) \
+  ((size_t)(__CPROVER_POINTER_OFFSET((z)->rev_lit_run) - __CPROVER_POINTER_OFFSET(z)) + \
+   (size_t)(z)->max_tuples * sizeof(int32_t) + ZOPT_PROOF_TS_BYTES(z))
+#define LZFSE_ZOPT_LAYOUT_OK(z) ( \
+  (z) != NULL && __CPROVER_rw_ok(z, sizeof *(z)) && \
+  1 <= (z)->cand_capacity && (z)->cand_capacity <= ZOPT_MAX_STORE_LIMIT && \
+  ZOPT_MIN_HASH_BITS <= (z)->hash_bits && (z)->hash_bits <= ZOPT_MAX_HASH_BITS && \
+  1 <= (z)->split_max_blocks && (z)->table_search >= 0 && \
+  1 <= (z)->dp_nslots && (z)->dp_nslots <= LZFSE_ENCODE_L_SYMBOLS && \
+  (z)->max_tuples == (int32_t)zopt_max_tuples_for() && \
+  __CPROVER_same_object(z, (z)->cand_len) && \
+  (size_t)__CPROVER_POINTER_OFFSET(z) + sizeof *(z) <= (size_t)__CPROVER_POINTER_OFFSET((z)->cand_len) && \
+  ZOPT_PROOF_FOLLOWS((z)->cand_len, (size_t)LZFSE_ZOPT_BLOCK_SIZE * (size_t)(z)->cand_capacity * sizeof(int32_t), (z)->cand_dist) && \
+  ZOPT_PROOF_FOLLOWS((z)->cand_dist, (size_t)LZFSE_ZOPT_BLOCK_SIZE * (size_t)(z)->cand_capacity * sizeof(int32_t), (z)->bt_son) && \
+  ZOPT_PROOF_FOLLOWS((z)->bt_son, 2 * (size_t)LZFSE_ZOPT_BLOCK_SIZE * sizeof(int32_t), (z)->bt_head) && \
+  ZOPT_PROOF_FOLLOWS((z)->bt_head, ((size_t)1 << (z)->hash_bits) * sizeof(int32_t), (z)->cand_count) && \
+  ZOPT_PROOF_FOLLOWS((z)->cand_count, (size_t)LZFSE_ZOPT_BLOCK_SIZE * sizeof(uint16_t), (z)->dp_slot) && \
+  ZOPT_PROOF_FOLLOWS((z)->dp_slot, ((size_t)LZFSE_ZOPT_BLOCK_SIZE + 1) * (size_t)(z)->dp_nslots * sizeof(lzfse_dp_slot), (z)->dp_nslot) && \
+  ZOPT_PROOF_FOLLOWS((z)->dp_nslot, ((size_t)LZFSE_ZOPT_BLOCK_SIZE + 1) * sizeof(uint8_t), (z)->dp_via_len) && \
+  ZOPT_PROOF_FOLLOWS((z)->dp_via_len, ((size_t)LZFSE_ZOPT_BLOCK_SIZE + 1) * sizeof(int32_t), (z)->dp_via_dist) && \
+  ZOPT_PROOF_FOLLOWS((z)->dp_via_dist, ((size_t)LZFSE_ZOPT_BLOCK_SIZE + 1) * sizeof(int32_t), (z)->dp_cost0) && \
+  ZOPT_PROOF_FOLLOWS((z)->dp_cost0, ((size_t)LZFSE_ZOPT_BLOCK_SIZE + 1) * sizeof(int32_t), (z)->dp_dist0) && \
+  ZOPT_PROOF_FOLLOWS((z)->dp_dist0, ((size_t)LZFSE_ZOPT_BLOCK_SIZE + 1) * sizeof(int32_t), (z)->tup_L) && \
+  ZOPT_PROOF_FOLLOWS((z)->tup_L, (size_t)(z)->max_tuples * sizeof(uint32_t), (z)->tup_M) && \
+  ZOPT_PROOF_FOLLOWS((z)->tup_M, (size_t)(z)->max_tuples * sizeof(uint32_t), (z)->tup_D) && \
+  ZOPT_PROOF_FOLLOWS((z)->tup_D, (size_t)(z)->max_tuples * sizeof(uint32_t), (z)->best_tup_L) && \
+  ZOPT_PROOF_FOLLOWS((z)->best_tup_L, (size_t)(z)->max_tuples * sizeof(uint32_t), (z)->best_tup_M) && \
+  ZOPT_PROOF_FOLLOWS((z)->best_tup_M, (size_t)(z)->max_tuples * sizeof(uint32_t), (z)->best_tup_D) && \
+  ZOPT_PROOF_FOLLOWS((z)->best_tup_D, (size_t)(z)->max_tuples * sizeof(uint32_t), (z)->tuple_start_pos) && \
+  ZOPT_PROOF_FOLLOWS((z)->tuple_start_pos, ((size_t)(z)->max_tuples + 1) * sizeof(lzfse_offset), (z)->split_at) && \
+  ZOPT_PROOF_FOLLOWS((z)->split_at, ((z)->split_max_blocks > 1 ? (size_t)(z)->split_max_blocks - 1 : (size_t)1) * sizeof(int32_t), (z)->rev_len) && \
+  ZOPT_PROOF_FOLLOWS((z)->rev_len, (size_t)(z)->max_tuples * sizeof(int32_t), (z)->rev_dist) && \
+  ZOPT_PROOF_FOLLOWS((z)->rev_dist, (size_t)(z)->max_tuples * sizeof(int32_t), (z)->rev_lit_run) && \
+  ((z)->table_search > 0 ? \
+     ZOPT_PROOF_FOLLOWS((z)->rev_lit_run, (size_t)(z)->max_tuples * sizeof(int32_t), (z)->ts_sym) \
+   : (z)->ts_sym == NULL) && \
+  __CPROVER_rw_ok(z, LZFSE_ZOPT_FOOTPRINT(z)))
+// What a step that rewrites the scratch's contents keeps: the layout fields.
+#define LZFSE_ZOPT_KEEPS_LAYOUT(z) ( \
+  (z)->cand_capacity == __CPROVER_old((z)->cand_capacity) && (z)->hash_bits == __CPROVER_old((z)->hash_bits) && \
+  (z)->split_max_blocks == __CPROVER_old((z)->split_max_blocks) && (z)->table_search == __CPROVER_old((z)->table_search) && \
+  (z)->dp_nslots == __CPROVER_old((z)->dp_nslots) && (z)->max_tuples == __CPROVER_old((z)->max_tuples) && \
+  (z)->cand_len == __CPROVER_old((z)->cand_len) && (z)->cand_dist == __CPROVER_old((z)->cand_dist) && \
+  (z)->bt_son == __CPROVER_old((z)->bt_son) && (z)->bt_head == __CPROVER_old((z)->bt_head) && \
+  (z)->cand_count == __CPROVER_old((z)->cand_count) && (z)->dp_slot == __CPROVER_old((z)->dp_slot) && \
+  (z)->dp_nslot == __CPROVER_old((z)->dp_nslot) && (z)->dp_via_len == __CPROVER_old((z)->dp_via_len) && \
+  (z)->dp_via_dist == __CPROVER_old((z)->dp_via_dist) && (z)->dp_cost0 == __CPROVER_old((z)->dp_cost0) && \
+  (z)->dp_dist0 == __CPROVER_old((z)->dp_dist0) && (z)->tup_L == __CPROVER_old((z)->tup_L) && \
+  (z)->tup_M == __CPROVER_old((z)->tup_M) && (z)->tup_D == __CPROVER_old((z)->tup_D) && \
+  (z)->best_tup_L == __CPROVER_old((z)->best_tup_L) && (z)->best_tup_M == __CPROVER_old((z)->best_tup_M) && \
+  (z)->best_tup_D == __CPROVER_old((z)->best_tup_D) && (z)->tuple_start_pos == __CPROVER_old((z)->tuple_start_pos) && \
+  (z)->split_at == __CPROVER_old((z)->split_at) && (z)->rev_len == __CPROVER_old((z)->rev_len) && \
+  (z)->rev_dist == __CPROVER_old((z)->rev_dist) && (z)->rev_lit_run == __CPROVER_old((z)->rev_lit_run) && \
+  (z)->ts_sym == __CPROVER_old((z)->ts_sym))
+#endif
+
 #endif // LZFSE_ZOPT_H

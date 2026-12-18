@@ -60,7 +60,7 @@ int main(void) {
 
   size_t dst_cap = (size_t)n * 2 + 4096;
   uint8_t *dst = malloc(dst_cap);
-  size_t out_size = lzvn_zopt_commit(src, dst, dst_cap, z, 0);
+  size_t out_size = lzvn_zopt_commit(src, dst, dst_cap, z, 0, n);
 
   uint8_t *back = malloc((size_t)n);
   size_t back_len = lzvn_decode_buffer(back, (size_t)n, dst, out_size);

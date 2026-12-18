@@ -303,6 +303,7 @@ proof-gates:
 	@python3 $(HARNESS_ROOT)/proofs/gates/body_match.py --json $(HARNESS_ROOT)/build/gates/body_match.json
 	@python3 $(HARNESS_ROOT)/proofs/inventory.py --strict >$(HARNESS_ROOT)/build/gates/inventory.json
 	@python3 $(HARNESS_ROOT)/proofs/replay.py self-test
+	@python3 $(HARNESS_ROOT)/proofs/frama/rewrite_check.py
 	@python3 $(HARNESS_ROOT)/proofs/frama/ghost_generalization.py --self-test
 	@python3 $(HARNESS_ROOT)/proofs/frama/ghost_generalization.py
 

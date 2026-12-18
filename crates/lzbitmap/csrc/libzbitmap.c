@@ -5283,14 +5283,28 @@ static long zbm_decide_chunk_row(struct zbm_compress_state *state, const uint8_t
      __CPROVER_r_ok((s)->buf_base, (s)->buf_len) && ((s)->preread == 0 || (s)->preread >= 8) && \
      !__CPROVER_same_object((s), (s)->dest) && !__CPROVER_same_object((s), (s)->buf_base) && \
      !__CPROVER_same_object((s)->dest, (s)->buf_base))
-/* The bytes [first, last] of the state, both fields included. */
-#define ZBM_SLICE(s, first, last) \
-    __CPROVER_object_upto((uint8_t *)&(s)->first, (size_t)((uint8_t *)(&(s)->last + 1) - (uint8_t *)&(s)->first))
-/* row_chunk.SCRATCH in harness/proofs/frama/row_common.py. */
-#define ZBM_BUILDER_SCRATCH(s) \
-    (s)->src, (s)->read, (s)->written, (s)->dest, (s)->dest_end, (s)->period, \
-    ZBM_SLICE(s, bitmaps, meta_scratch), ZBM_SLICE(s, index_pos, row_ways), (s)->row_sh2, \
-    ZBM_SLICE(s, dp_ncand, dp_lists_ready), (s)->dp_nblocks
+/*
+ * A chunk builder writes the state's scratch (arrays, cursors and counters, the
+ * carve behind it) and nothing else: the frame is the state's whole object, and
+ * ZBM_BUILDER_KEPT lists the fields it leaves alone, which are every field not
+ * in row_chunk.SCRATCH (harness/proofs/frama/row_common.py) except decmp_len
+ * and src_end, which only zbm_compress_single_chunk writes. Byte slices over
+ * the 1.4 MiB of arrays instead make CBMC's havoc of the replaced call too
+ * big to solve. frama/zbm_builder_bridge.py checks the lists against the
+ * state's declaration.
+ */
+#define ZBM_SAME(x) ((x) == ZBM_OLD(x))
+#define ZBM_CHUNK_KEPT(s) \
+    (ZBM_SAME((s)->params) && ZBM_SAME((s)->dest_left) && ZBM_SAME((s)->preread) && ZBM_SAME((s)->prewritten) && \
+     ZBM_SAME((s)->src_left) && ZBM_SAME((s)->buf_base) && ZBM_SAME((s)->buf_len) && ZBM_SAME((s)->row_tab2) && \
+     ZBM_SAME((s)->dp_cand) && ZBM_SAME((s)->dp_parent) && ZBM_SAME((s)->dp_cand_stride) && ZBM_SAME((s)->beam_trace) && \
+     ZBM_SAME((s)->beam_seen))
+#define ZBM_BUILDER_KEPT(s) (ZBM_CHUNK_KEPT(s) && ZBM_SAME((s)->decmp_len) && ZBM_SAME((s)->src_end))
+#define ZBM_LOOP_SAME(x) ((x) == ZBM_LOOP_ENTRY(x))
+#define ZBM_LOOP_KEPT(s) \
+    (ZBM_LOOP_SAME((s)->params) && ZBM_LOOP_SAME((s)->buf_base) && ZBM_LOOP_SAME((s)->buf_len) && \
+     ZBM_LOOP_SAME((s)->row_tab2) && ZBM_LOOP_SAME((s)->dp_cand) && ZBM_LOOP_SAME((s)->dp_parent) && \
+     ZBM_LOOP_SAME((s)->dp_cand_stride) && ZBM_LOOP_SAME((s)->beam_trace) && ZBM_LOOP_SAME((s)->beam_seen))
 #define ZBM_BUILDER_OUT(s) \
     __CPROVER_object_upto((s)->dest - sizeof(struct zbm_chunk_hdr), (s)->decmp_len + sizeof(struct zbm_chunk_hdr))
 #define ZBM_BUILDER_ENSURES(s) \
@@ -5300,13 +5314,15 @@ static long zbm_decide_chunk_row(struct zbm_compress_state *state, const uint8_t
                 ZBM_OFF((s)->dest) >= ZBM_OFF(ZBM_OLD((s)->dest)) && ZBM_OFF((s)->dest) <= ZBM_OFF((s)->dest_end) && \
                 (s)->written >= ZBM_OLD((s)->written) && \
                 (size_t)(ZBM_OFF((s)->dest) - ZBM_OFF(ZBM_OLD((s)->dest))) == (s)->written - ZBM_OLD((s)->written)) \
-    ZBM_ENSURES((s)->read <= (s)->decmp_len && (s)->src == ZBM_OLD((s)->src) + (s)->read && (s)->dp_recording == 0) \
-    ZBM_ENSURES(__CPROVER_return_value == 0 ==> (s)->read == (s)->decmp_len)
+    ZBM_ENSURES((s)->read <= (s)->decmp_len && __CPROVER_same_object((s)->src, ZBM_OLD((s)->src)) && \
+                ZBM_OFF((s)->src) - ZBM_OFF(ZBM_OLD((s)->src)) == (long)(s)->read && (s)->dp_recording == 0) \
+    ZBM_ENSURES(__CPROVER_return_value == 0 ==> (s)->read == (s)->decmp_len) \
+    ZBM_ENSURES(ZBM_BUILDER_KEPT(s))
 
 static int zbm_build_compressed_chunk_row(struct zbm_compress_state *state)
 ZBM_REQUIRES(ZBM_CHUNK_OK(state) && state->params.strategy == CRUSHLZBITMAP_STRATEGY_ROW &&
              ZBM_ROW_PARAMS_OK(state->params.p.row) && ZBM_NO_CARVE(state))
-ZBM_ASSIGNS(ZBM_BUILDER_SCRATCH(state), ZBM_BUILDER_OUT(state))
+ZBM_ASSIGNS(__CPROVER_object_whole(state), ZBM_BUILDER_OUT(state))
 ZBM_BUILDER_ENSURES(state)
 {
     struct zbm_cmp_chunk_hdr *hdr = NULL;
@@ -5989,7 +6005,7 @@ ZBM_ENSURES(state->row_ways == 1 && state->row_epoch >= 1 && state->row_epoch < 
 static int zbm_build_compressed_chunk_fast(struct zbm_compress_state *state)
 ZBM_REQUIRES(ZBM_CHUNK_OK(state) && state->params.strategy == CRUSHLZBITMAP_STRATEGY_FAST &&
              ZBM_FAST_PARAMS_OK(state->params.p.fast) && ZBM_NO_CARVE(state))
-ZBM_ASSIGNS(ZBM_BUILDER_SCRATCH(state), ZBM_BUILDER_OUT(state))
+ZBM_ASSIGNS(__CPROVER_object_whole(state), ZBM_BUILDER_OUT(state))
 ZBM_BUILDER_ENSURES(state)
 {
     struct zbm_cmp_chunk_hdr *hdr = NULL;
@@ -6725,8 +6741,7 @@ static long zbm_decide_chunk_beam(struct zbm_compress_state *state, const uint8_
 
 static int zbm_build_compressed_chunk_dp(struct zbm_compress_state *state)
 ZBM_REQUIRES(ZBM_CHUNK_OK(state) && state->params.strategy == CRUSHLZBITMAP_STRATEGY_DP && ZBM_DP_CARVE_OK(state))
-ZBM_ASSIGNS(ZBM_BUILDER_SCRATCH(state), ZBM_BUILDER_OUT(state),
-            __CPROVER_object_upto(ZBM_CARVE(state), ZBM_DP_CARVE_BYTES(state)))
+ZBM_ASSIGNS(__CPROVER_object_whole(state), ZBM_BUILDER_OUT(state))
 ZBM_BUILDER_ENSURES(state)
 {
     struct zbm_cmp_chunk_hdr *hdr = NULL;
@@ -6781,8 +6796,7 @@ ZBM_BUILDER_ENSURES(state)
 
 static int zbm_build_compressed_chunk_beam(struct zbm_compress_state *state)
 ZBM_REQUIRES(ZBM_CHUNK_OK(state) && state->params.strategy == CRUSHLZBITMAP_STRATEGY_BEAM && ZBM_BEAM_CARVE_OK(state))
-ZBM_ASSIGNS(ZBM_BUILDER_SCRATCH(state), ZBM_BUILDER_OUT(state),
-            __CPROVER_object_upto(ZBM_CARVE(state), ZBM_BEAM_CARVE_BYTES(state)))
+ZBM_ASSIGNS(__CPROVER_object_whole(state), ZBM_BUILDER_OUT(state))
 ZBM_BUILDER_ENSURES(state)
 {
     struct zbm_cmp_chunk_hdr *hdr;
@@ -6861,12 +6875,9 @@ ZBM_REQUIRES(__CPROVER_w_ok(state->dest, state->dest_left))
 ZBM_REQUIRES(!__CPROVER_same_object(state, state->src) &&
              !__CPROVER_same_object(state, state->dest) &&
              !__CPROVER_same_object(state->src, state->dest))
-ZBM_ASSIGNS(state->decmp_len, state->src_end, ZBM_BUILDER_SCRATCH(state);
-            state->dest_left > 0: __CPROVER_object_upto(state->dest, state->dest_left);
-            state->params.strategy == CRUSHLZBITMAP_STRATEGY_DP:
-                __CPROVER_object_upto(ZBM_CARVE(state), ZBM_DP_CARVE_BYTES(state));
-            state->params.strategy == CRUSHLZBITMAP_STRATEGY_BEAM:
-                __CPROVER_object_upto(ZBM_CARVE(state), ZBM_BEAM_CARVE_BYTES(state)))
+ZBM_ASSIGNS(__CPROVER_object_whole(state);
+            state->dest_left > 0: __CPROVER_object_upto(state->dest, state->dest_left))
+ZBM_ENSURES(ZBM_CHUNK_KEPT(state))
 ZBM_ENSURES(__CPROVER_return_value == 0 || __CPROVER_return_value == ZBM_RANGE || __CPROVER_return_value < 0)
 ZBM_ENSURES(state->dp_recording == 0)
 ZBM_ENSURES(__CPROVER_return_value == 0 ==>
@@ -7346,17 +7357,15 @@ static int zbm_compress_generic(void *scratch, size_t scratch_size, void *dest, 
 
     do
         ZBM_LOOP_ASSIGNS(err, state->src_left, state->dest_left, state->preread, state->prewritten,
-                         state->decmp_len, state->src_end, ZBM_BUILDER_SCRATCH(state);
-                         dest != NULL && dest_size > 0: __CPROVER_object_upto(dest, dest_size);
-                         state->params.strategy == CRUSHLZBITMAP_STRATEGY_DP:
-                             __CPROVER_object_upto(ZBM_CARVE(state), ZBM_DP_CARVE_BYTES(state));
-                         state->params.strategy == CRUSHLZBITMAP_STRATEGY_BEAM:
-                             __CPROVER_object_upto(ZBM_CARVE(state), ZBM_BEAM_CARVE_BYTES(state)))
+                         __CPROVER_object_whole(state);
+                         dest != NULL && dest_size > 0: __CPROVER_object_upto(dest, dest_size))
+        ZBM_LOOP_INVARIANT(ZBM_LOOP_KEPT(state))
         ZBM_LOOP_INVARIANT(state->src_left <= src_size)
         ZBM_LOOP_INVARIANT(state->preread + state->src_left == src_size)
         ZBM_LOOP_INVARIANT(state->src == (const uint8_t *)src + state->preread)
         ZBM_LOOP_INVARIANT(state->src_left == 0 || state->preread % CRUSHLZBITMAP_CHUNK_SIZE == 0)
         ZBM_LOOP_INVARIANT(state->dp_recording == 0)
+        ZBM_LOOP_INVARIANT(state->prewritten == ZBM_MAGIC_SZ || state->prewritten >= ZBM_MAGIC_SZ + sizeof(struct zbm_chunk_hdr))
         ZBM_LOOP_INVARIANT(state->prewritten <= dest_size)
         ZBM_LOOP_INVARIANT(state->dest_left == dest_size - state->prewritten)
         ZBM_LOOP_INVARIANT(dest == NULL ? state->dest == NULL :

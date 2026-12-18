@@ -73,7 +73,7 @@ static int32_t roundtrip_optimal(const char *label, const unsigned char *src,
   }
 
   static unsigned char dst[1 << 17];
-  size_t dst_used = lzvn_zopt_commit(padded, dst, sizeof(dst), z, 0);
+  size_t dst_used = lzvn_zopt_commit(padded, dst, sizeof(dst), z, 0, n);
   if (dst_used == 0 && n > 0) {
     printf("FAIL %s: commit failed\n", label);
     g_failures++;
